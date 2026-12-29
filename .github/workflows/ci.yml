@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main, new-main]
+  pull_request:
+    branches: [main, new-main]
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Repository hygiene checks
+        run: |
+          # 禁止再次提交 Python 字节码缓存与 TensorBoard 日志
+          PYC_FILES=$(git ls-files '*.pyc')
+          TF_FILES=$(git ls-files '*tfevents*')
+          if [ -n "$PYC_FILES" ]; then
+            echo "Found tracked .pyc files:"
+            echo "$PYC_FILES"
+            exit 1
+          fi
+          if [ -n "$TF_FILES" ]; then
+            echo "Found tracked tfevents files:"
+            echo "$TF_FILES"
+            exit 1
+          fi
+          # 禁止在业务源码中硬编码 Windows 本机盘符路径
+          if grep -rnE '["'\''][A-Za-z]:[/\\]' src/smart_captain scripts; then
+            echo "Found hardcoded Windows absolute path in src/smart_captain or scripts!"
+            exit 1
+          fi
+
+      - name: Install lightweight + sim math + dev dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]" gymnasium scipy scikit-image
+
+      - name: Run Ruff lint
+        run: ruff check src/smart_captain scripts tests
+
+      - name: Run unit tests (no HoloOcean simulator required)
+        run: pytest -v
