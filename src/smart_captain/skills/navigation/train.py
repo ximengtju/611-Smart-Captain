@@ -67,7 +67,11 @@ def train(
     from stable_baselines3 import SAC
 
     used_config = copy.deepcopy(env_config or DEFAULT_ENV_CONFIG)
-    output_dir = Path(run_dir) if run_dir is not None else next_run_dir("logs1")
+    output_dir = (
+        Path(run_dir)
+        if run_dir is not None
+        else next_run_dir(Path("outputs") / "logs" / "navigation")
+    )
     output_dir.mkdir(parents=True, exist_ok=True)
     used_config["save_path_folder"] = str(output_dir)
 
@@ -78,33 +82,37 @@ def train(
     if device is not None:
         params["device"] = device
 
-    if model_load_path is None:
-        model = SAC("MlpPolicy", env, **_filter_model_kwargs(SAC, params))
-    else:
-        load_kwargs = {}
-        if device is not None:
-            load_kwargs["device"] = device
-        model = SAC.load(str(model_load_path), env=env, **load_kwargs)
-        model.tensorboard_log = str(tensorboard_log)
+    try:
+        if model_load_path is None:
+            model = SAC("MlpPolicy", env, **_filter_model_kwargs(SAC, params))
+        else:
+            load_kwargs = {}
+            if device is not None:
+                load_kwargs["device"] = device
+            model = SAC.load(str(model_load_path), env=env, **load_kwargs)
+            model.tensorboard_log = str(tensorboard_log)
 
-    elapsed_timesteps = 0
-    checkpoint_base = output_dir / "task1-v0_SAC"
-    tb_name = tb_log_name or output_dir.name
+        trained_steps = 0
+        checkpoint_base = output_dir / "task1-v0_SAC"
+        tb_name = tb_log_name or output_dir.name
 
-    while elapsed_timesteps < total_timesteps:
-        learn_steps = min(timesteps_per_save, total_timesteps - elapsed_timesteps)
-        model.learn(
-            total_timesteps=learn_steps,
-            reset_num_timesteps=False,
-            tb_log_name=tb_name,
-            progress_bar=progress_bar,
-        )
-        elapsed_timesteps = model.num_timesteps
-        checkpoint_path = f"{checkpoint_base}_{elapsed_timesteps}"
-        model.save(checkpoint_path)
-        model.save_replay_buffer(checkpoint_path)
+        while trained_steps < total_timesteps:
+            learn_steps = min(timesteps_per_save, total_timesteps - trained_steps)
+            model.learn(
+                total_timesteps=learn_steps,
+                reset_num_timesteps=False,
+                tb_log_name=tb_name,
+                progress_bar=progress_bar,
+            )
+            trained_steps += learn_steps
+            checkpoint_path = f"{checkpoint_base}_{model.num_timesteps}"
+            model.save(checkpoint_path)
+            model.save_replay_buffer(checkpoint_path)
 
-    return model
+        return model
+    finally:
+        if hasattr(env, "close"):
+            env.close()
 
 
 def main() -> None:

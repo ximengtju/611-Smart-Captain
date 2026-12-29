@@ -35,6 +35,10 @@ class SharedAUVMissionRuntime:
         """Expose the active legacy mode index."""
         return self.adapter.mode
 
+    def close(self) -> None:
+        """Release the underlying shared HoloOcean instance."""
+        self.adapter.close()
+
 
 def create_shared_auv_runtime(
     layout: LegacySharedAUVLayout,

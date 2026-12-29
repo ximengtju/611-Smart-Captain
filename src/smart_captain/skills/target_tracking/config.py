@@ -39,8 +39,9 @@ MPC_CONFIG = {
                     0.0, 0.0, 0.0]),
     "R": np.diag([0.001] * 4),
     "Rd": np.diag([0.001] * 4),
-    "u_min": np.array([-40, -5, -20, -5]),
-    "u_max": np.array([40, 5, 20, 5]),
+    # 控制限幅与 HoveringActionMapper (CANONICAL_ACTION_LOW/HIGH) 保持物理一致，避免仿真端硬截断
+    "u_min": np.array([-28.5, -5.0, -20.0, -5.0]),
+    "u_max": np.array([28.5, 5.0, 20.0, 5.0]),
     "x_min": np.array([-1000.0, -1000.0, -1000.0, 0, 0, 0, -2.0, -2.0, -2.0, -3.14, -3.14, -3.14]),
     "x_max": np.array([1000.0, 1000.0, 1000.0, np.pi, np.pi, np.pi, 2.0, 2.0, 2.0, 3.14, 3.14, 3.14]),
 

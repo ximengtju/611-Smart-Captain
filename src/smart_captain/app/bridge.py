@@ -21,6 +21,7 @@ class LegacyExecutionPlan:
     subtask_ids: list[str]
     graph: TaskGraph
     runtime_layout: LegacySharedAUVLayout | None = None
+    unsupported_skills: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -32,9 +33,12 @@ class LegacyModeBridge:
         "navigation": 0,
         "obstacle_avoidance": 1,
         "target_tracking": 2,
+    })
+    placeholder_fallback_mode: dict[str, int] = field(default_factory=lambda: {
         "search": 0,
         "mapping": 0,
     })
+    allow_placeholder_fallback: bool = False
     runtime_layout: LegacySharedAUVLayout = field(default_factory=lambda: LegacySharedAUVLayout(
         scenario_cfg={"source": "smart_captain.simulation.defaults:DEFAULT_ENV_CONFIG['auv_config']"},
         task_bindings=[
@@ -57,14 +61,33 @@ class LegacyModeBridge:
         sync_state_on_switch=True,
     ))
 
-    def graph_to_mode_sequence(self, graph: TaskGraph) -> list[int]:
-        """Map each subtask in a graph to a legacy mode index."""
+    def graph_to_mode_sequence(
+        self,
+        graph: TaskGraph,
+        *,
+        strict: bool = False,
+    ) -> tuple[list[int], list[str]]:
+        """Map each executable subtask in a graph to a legacy mode index.
+
+        对于尚未实现的占位技能（如 `search`、`mapping`），默认不再静默伪装为
+        `navigation (mode 0)`，而是记录到 `unsupported_skills` 中，避免执行期产生误导；
+        仅在显式开启 `allow_placeholder_fallback=True` 时回退。
+        """
         sequence: list[int] = []
+        unsupported: list[str] = []
         for subtask in graph.subtasks:
-            if subtask.skill not in self.skill_to_mode:
-                raise KeyError(f"No legacy mode mapping defined for skill '{subtask.skill}'")
-            sequence.append(self.skill_to_mode[subtask.skill])
-        return sequence
+            if subtask.skill in self.skill_to_mode:
+                sequence.append(self.skill_to_mode[subtask.skill])
+            elif self.allow_placeholder_fallback and subtask.skill in self.placeholder_fallback_mode:
+                sequence.append(self.placeholder_fallback_mode[subtask.skill])
+            else:
+                unsupported.append(subtask.skill)
+                if strict:
+                    raise KeyError(
+                        f"Skill '{subtask.skill}' has no executable runtime binding "
+                        f"(executable skills: {sorted(self.skill_to_mode.keys())})"
+                    )
+        return sequence, unsupported
 
     def build_plan(
         self,
@@ -78,12 +101,14 @@ class LegacyModeBridge:
             mission_id=mission_id,
             world_state=world_state,
         )
+        mode_sequence, unsupported_skills = self.graph_to_mode_sequence(graph, strict=False)
         return LegacyExecutionPlan(
             mission_id=mission_id,
             command=command,
-            mode_sequence=self.graph_to_mode_sequence(graph),
+            mode_sequence=mode_sequence,
             skill_sequence=[subtask.skill for subtask in graph.subtasks],
             subtask_ids=[subtask.id for subtask in graph.subtasks],
             graph=graph,
             runtime_layout=self.runtime_layout,
+            unsupported_skills=unsupported_skills,
         )

@@ -65,6 +65,36 @@ class ObstacleAvoidanceEvaluator:
             and feedback.distance_to_goal <= goal_radius
         )
 
+        env_state = context.world_state.get("environment", {})
+        collision_recovery_active = bool(
+            getattr(
+                feedback,
+                "collision_recovery_active",
+                env_state.get("collision_recovery_active", False),
+            )
+        )
+        collision_recovery_failed = bool(
+            getattr(
+                feedback,
+                "collision_recovery_failed",
+                env_state.get("collision_recovery_failed", False),
+            )
+        )
+        collision_recovery_step = int(
+            getattr(
+                feedback,
+                "collision_recovery_step",
+                env_state.get("collision_recovery_step", 0),
+            ) or 0
+        )
+        collision_count = int(
+            getattr(
+                feedback,
+                "collision_count",
+                env_state.get("collision_count", 0),
+            ) or 0
+        )
+
         metrics = {
             "distance_to_goal": feedback.distance_to_goal,
             "goal_radius": goal_radius,
@@ -74,6 +104,10 @@ class ObstacleAvoidanceEvaluator:
             "collision": feedback.collision,
             "done": feedback.done,
             "truncated": feedback.truncated,
+            "collision_recovery_active": collision_recovery_active,
+            "collision_recovery_failed": collision_recovery_failed,
+            "collision_recovery_step": collision_recovery_step,
+            "collision_count": collision_count,
         }
 
         skill_state = {
@@ -83,9 +117,19 @@ class ObstacleAvoidanceEvaluator:
             "nearest_obstacle_distance": nearest,
             "safe_distance": safe_distance,
             "blocked_distance": blocked_distance,
+            "collision_recovery_active": collision_recovery_active,
+            "collision_recovery_failed": collision_recovery_failed,
+            "collision_recovery_step": collision_recovery_step,
+            "collision_count": collision_count,
         }
 
-        if feedback.collision:
+        if collision_recovery_failed:
+            status = ProgressStatus.FAILED
+            reason = "obstacle_avoidance_collision_recovery_failed"
+        elif collision_recovery_active:
+            status = ProgressStatus.RUNNING
+            reason = "obstacle_avoidance_collision_recovery_active"
+        elif feedback.collision:
             status = ProgressStatus.FAILED
             reason = "obstacle_avoidance_collision"
         elif reached_goal and safe_clearance:

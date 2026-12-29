@@ -130,6 +130,9 @@ class BaseEnvironment(BaseSimulationAdapter, gym.Env):
         self.collision = self.episode_state.collision
         self.goal_reached = self.episode_state.goal_reached
         self.done = self.episode_state.done
+        self.terminated = False
+        self.truncated = False
+        self._owns_auv = bool(train_mode and auv is None)
 #######################################################################################
         #碰撞恢复
         self.collision_distance = float(self.config.get("collision_distance", 0.7))
@@ -183,6 +186,9 @@ class BaseEnvironment(BaseSimulationAdapter, gym.Env):
         self.collision = self.episode_state.collision
         self.goal_reached = self.episode_state.goal_reached
         self.done = self.episode_state.done
+        self.terminated = False
+        self.truncated = False
+        self._owns_auv = bool(train_mode and auv is None)
         self.t_steps = self.episode_state.t_steps
         self.t_total_steps = self.episode_state.t_total_steps
         self.episode = self.episode_state.episode
@@ -243,6 +249,8 @@ class BaseEnvironment(BaseSimulationAdapter, gym.Env):
         self.collision_recovery_failed = False
         self.collision_count = 0
 
+        prev_episode = self.episode_state.episode
+        prev_total_steps = self.episode_state.t_total_steps
         self.episode_state = RuntimeEpisodeState(
             navigation=NavigationState(
                 position=self.auv_position.copy(),
@@ -255,9 +263,11 @@ class BaseEnvironment(BaseSimulationAdapter, gym.Env):
                 last_position=self.auv_last_position.copy(),
             ),
             observation_dim=self.n_observations,
+            t_total_steps=prev_total_steps,
+            episode=prev_episode + 1,
         )
-        self._sync_episode_mirrors()
-        self.episode_state.episode += 1
+        self.terminated = False
+        self.truncated = False
         self._sync_episode_mirrors()
 
         if seed is not None:
@@ -333,11 +343,14 @@ class BaseEnvironment(BaseSimulationAdapter, gym.Env):
         conditions = [success, out_of_dist, out_of_att, truncated, terminal_collision]
 
         self.episode_state.collision = self.collision
+        self.terminated = terminated
+        self.truncated = truncated
         done = terminated or truncated
         cond_idx = [index for index, flag in enumerate(conditions) if flag]
         self.conditions = conditions
         self.done = done
         self.goal_reached = bool(success)
+        self.episode_state.done = done
         self.episode_state.goal_reached = self.goal_reached
         return done, cond_idx
 
@@ -534,6 +547,8 @@ class BaseEnvironment(BaseSimulationAdapter, gym.Env):
             "cumulative_reward": self.cumulative_reward,
             "last_reward": self.last_reward,
             "done": self.done,
+            "terminated": self.terminated,
+            "truncated": self.truncated,
             "conditions_true": cond_idx,
             "conditions_true_info": [self.meta_data_done[i] for i in cond_idx],
             "collision": self.collision,
@@ -552,7 +567,15 @@ class BaseEnvironment(BaseSimulationAdapter, gym.Env):
             "collision_count": self.collision_count,
             "applied_action": action.copy(),
         }
-        return self.observation, self.last_reward, self.done, False, self.info
+        return self.observation, self.last_reward, self.terminated, self.truncated, self.info
+
+    def close(self) -> None:
+        """安全释放当前环境自有的 HoloOcean 仿真实例（共享模式下交由 adapter 统一释放）。"""
+        if self._owns_auv and self.AUV is not None and hasattr(self.AUV, "close"):
+            try:
+                self.AUV.close()
+            finally:
+                self.AUV = None
 
     # def sync_state_from(self, other):
     #     """Copy transition-critical state from another env instance."""
@@ -592,6 +615,12 @@ class BaseEnvironment(BaseSimulationAdapter, gym.Env):
 
         self.collision = other.collision
         self.episode_state.collision = self.collision
+        self.nearest_obstacle_distance = getattr(other, "nearest_obstacle_distance", None)
+        self.collision_recovery_active = bool(getattr(other, "collision_recovery_active", False))
+        self.collision_recovery_step = int(getattr(other, "collision_recovery_step", 0))
+        self.collision_recovery_clear_count = int(getattr(other, "collision_recovery_clear_count", 0))
+        self.collision_recovery_failed = bool(getattr(other, "collision_recovery_failed", False))
+        self.collision_count = int(getattr(other, "collision_count", 0))
 
         self.goal_location = other.goal_location.copy() if other.goal_location is not None else None
         self.heading_goal_reached = other.heading_goal_reached

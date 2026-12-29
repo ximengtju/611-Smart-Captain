@@ -8,7 +8,6 @@ rewrite.
 
 from __future__ import annotations
 
-from functools import lru_cache
 from typing import Any
 
 from smart_captain.orchestration.feedback import FeedbackSnapshot, ProgressStatus, TaskProgress
@@ -26,9 +25,12 @@ EVALUATOR_REGISTRY: dict[str, str] = {
 }
 
 
-@lru_cache(maxsize=32)
 def get_skill_evaluator(skill_name: str) -> Any:
-    """Instantiate the evaluator registered for `skill_name`."""
+    """Instantiate a fresh evaluator registered for `skill_name`.
+
+    类对象由 `load_symbol` 缓存，而每次调用返回独立实例，避免未来有状态 evaluator
+    在多任务或多次执行间产生状态污染。
+    """
     if skill_name not in EVALUATOR_REGISTRY:
         raise KeyError(f"No progress evaluator registered for skill '{skill_name}'")
     evaluator_cls = load_symbol(EVALUATOR_REGISTRY[skill_name])

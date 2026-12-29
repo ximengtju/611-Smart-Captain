@@ -24,6 +24,7 @@ class ObservationNormalizationConfig:
     r_max: float = 1.0
     max_attitude: float = np.pi / 2
     dist_goal_reached_tol: float = 1.3
+    z_goal_reached_tol: float = 2.5
     max_dist_from_goal: float = 120.0
     max_timesteps: int = 4000
 
@@ -113,7 +114,7 @@ class ObservationBuilder:
         navigation = episode_state.navigation
         obs = np.zeros(episode_state.observation_dim, dtype=np.float32)
 
-        delta_d = navigation_errors["delta_d"]
+        delta_d = max(float(navigation_errors["delta_d"]), 1e-6)
         obs[0] = np.clip(
             1 - (
                 np.log(delta_d / self.config.max_dist_from_goal)

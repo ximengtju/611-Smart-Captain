@@ -169,10 +169,14 @@ class NavigationEnv(BaseEnvironment, SkillAdapter):
         )
         timeout = bool(int(self.t_steps) >= int(self.max_timesteps))
 
-        self.conditions = [success, out_of_dist, out_of_att, timeout, recovery_failed]
-        # self.conditions = [success, out_of_dist, out_of_att, timeout, self.collision]
-        done = bool(any(self.conditions))
+        terminated = bool(success or out_of_dist or out_of_att or recovery_failed)
+        truncated = bool(timeout and not terminated)
 
+        self.conditions = [success, out_of_dist, out_of_att, truncated, recovery_failed]
+        done = bool(terminated or truncated)
+
+        self.terminated = terminated
+        self.truncated = truncated
         self.done = done
         self.goal_reached = bool(success)
         self.episode_state.done = done

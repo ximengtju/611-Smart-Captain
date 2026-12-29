@@ -33,6 +33,7 @@ class NavigationEvaluator:
     # starting state and can make the demo less stable.
     default_approach_radius: float = 1.3
     default_obstacle_switch_distance: float = 8.0
+    default_obstacle_resume_distance: float = 10.0
 
     def _approach_radius(self, subtask: Subtask, context: ExecutionContext) -> float:
         """Resolve the approach radius from subtask settings or mission state.
@@ -65,6 +66,21 @@ class NavigationEvaluator:
             self.default_obstacle_switch_distance,
         )
 
+    def _obstacle_resume_distance(
+        self,
+        subtask: Subtask,
+        context: ExecutionContext,
+        switch_distance: float,
+    ) -> float:
+        """Resolve the clearance distance required to switch back from avoidance to navigation."""
+        default_resume = max(self.default_obstacle_resume_distance, switch_distance + 2.0)
+        if "obstacle_resume_distance" in subtask.constraints:
+            return _read_number(subtask.constraints["obstacle_resume_distance"], default_resume)
+        if "obstacle_resume_distance" in subtask.params:
+            return _read_number(subtask.params["obstacle_resume_distance"], default_resume)
+        mission_state = context.world_state.get("mission", {})
+        return _read_number(mission_state.get("obstacle_resume_distance"), default_resume)
+
     def evaluate(
         self,
         *,
@@ -75,6 +91,11 @@ class NavigationEvaluator:
         """Translate navigation feedback into dispatcher-ready progress."""
         approach_radius = self._approach_radius(subtask, context)
         obstacle_switch_distance = self._obstacle_switch_distance(subtask, context)
+        obstacle_resume_distance = self._obstacle_resume_distance(
+            subtask,
+            context,
+            obstacle_switch_distance,
+        )
         previous_distance = (
             context.world_state
             .get("skills", {})
@@ -170,8 +191,14 @@ class NavigationEvaluator:
             feedback.nearest_obstacle_distance is not None
             and feedback.nearest_obstacle_distance < obstacle_switch_distance
         )
+        clear_to_resume_navigation = (
+            feedback.controller_skill == "obstacle_avoidance"
+            and feedback.nearest_obstacle_distance is not None
+            and feedback.nearest_obstacle_distance >= obstacle_resume_distance
+        )
         skill_state["in_approach_zone"] = in_approach_zone
         skill_state["near_obstacle"] = near_obstacle
+        skill_state["obstacle_resume_distance"] = obstacle_resume_distance
 
         # if feedback.collision:
         #     status = ProgressStatus.FAILED
@@ -242,6 +269,18 @@ class NavigationEvaluator:
             })
             skill_state.update({
                 "requested_skill": "obstacle_avoidance",
+                "preserve_goal": True,
+            })
+
+        elif clear_to_resume_navigation:
+            status = ProgressStatus.RUNNING
+            reason = "navigation_obstacle_cleared_resume_navigation"
+            metrics.update({
+                "requested_skill": "navigation",
+                "preserve_goal": True,
+            })
+            skill_state.update({
+                "requested_skill": "navigation",
                 "preserve_goal": True,
             })
 

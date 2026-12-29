@@ -1,6 +1,10 @@
-import numpy as np
-from smart_captain.skills.target_tracking.config import MPC_CONFIG
 import casadi as ca
+import numpy as np
+
+from smart_captain.skills.target_tracking.config import MPC_CONFIG
+from smart_captain.utils.logging import get_logger
+
+logger = get_logger(__name__)
 
 class AUV_MPC:
     def __init__(self, config=MPC_CONFIG):
@@ -128,10 +132,14 @@ class AUV_MPC:
             ca.horzcat(-s_theta,      s_phi*c_theta,                       c_phi*c_theta)
         )
 
+        # 防止 theta 接近 ±pi/2 时 cos(theta) 趋近 0 引发奇异
+        c_theta_safe = ca.if_else(ca.fabs(c_theta) < 1e-4, 1e-4, c_theta)
+        tan_theta_safe = s_theta / c_theta_safe
+
         T = ca.vertcat(
-            ca.horzcat(1, s_phi*ca.tan(theta), c_phi*ca.tan(theta)),
-            ca.horzcat(0, c_phi,              -s_phi),
-            ca.horzcat(0, s_phi/c_theta,       c_phi/c_theta)
+            ca.horzcat(1, s_phi * tan_theta_safe, c_phi * tan_theta_safe),
+            ca.horzcat(0, c_phi, -s_phi),
+            ca.horzcat(0, s_phi / c_theta_safe, c_phi / c_theta_safe),
         )
 
         e3_inertial = ca.vertcat(0, 0, 1)
@@ -150,9 +158,8 @@ class AUV_MPC:
         vel_next = vel + self.dt * dv
         omega_next = omega + self.dt * domega
         pos_next = pos + self.dt * (R @ vel)
+        # 保持欧拉角动力学积分平滑可微（姿态误差已在 _state_error 中通过 atan2(sin, cos) 周期归一化）
         euler_next = euler + self.dt * (T @ omega)
-
-        euler_next = ca.fmod(euler_next + np.pi, 2*np.pi) - np.pi
 
         next_state = ca.vertcat(pos_next, euler_next, vel_next, omega_next)
 
@@ -274,25 +281,44 @@ class AUV_MPC:
                 x_next = self.f_dyn(x_guess[k], u_guess_2d[k])
                 x_guess[k+1] = x_next.full().flatten()
         else:
-            for k in range(1, self.N+1):
-                # 位置：当前位置 + 参考速度 * 时间
-                x_guess[k, 0:3] = current_state[0:3] + ref_states[0, 6:9] * (k * self.dt)
-                # 速度：直接使用参考速度（假设很快达到）
-                x_guess[k, 6:9] = ref_states[0, 6:9]
-                # 姿态：从参考轨迹中获取（或保持当前）
-                x_guess[k, 3:6] = ref_states[k, 3:6] if k < len(ref_states) else ref_states[-1, 3:6]
-                # 角速度：0
-                x_guess[k, 9:12] = 0
+            for k in range(1, self.N + 1):
+                ref_k = ref_states[k] if k < len(ref_states) else ref_states[-1]
+                # 直接采用惯性系参考位置与对应参考姿态/机体速度做冷启动，避免坐标系混用
+                x_guess[k, 0:3] = ref_k[0:3]
+                x_guess[k, 3:6] = ref_k[3:6]
+                x_guess[k, 6:9] = ref_k[6:9]
+                x_guess[k, 9:12] = 0.0
         x_guess = x_guess.flatten()
 
         x0_guess = np.concatenate([x_guess, u_guess])
-        
-        # 求解
-        sol = self.solver(x0=x0_guess, p=p_val, lbg=self.lbg, ubg=self.ubg)
-        u_opt = sol['x'].full().flatten()[self.X_len:]
+
+        # 求解并校验 IPOPT 求解状态与数值有限性，防止发散或 NaN 直接下发
+        try:
+            sol = self.solver(x0=x0_guess, p=p_val, lbg=self.lbg, ubg=self.ubg)
+            stats = self.solver.stats()
+            success = bool(stats.get("success", False))
+            u_opt = sol["x"].full().flatten()[self.X_len:]
+        except Exception as exc:
+            logger.warning("MPC solver raised exception (%s); falling back to safe control.", exc)
+            success = False
+            u_opt = None
+
+        if u_opt is None or not np.all(np.isfinite(u_opt)):
+            fallback = (
+                self.u_opt[0].copy()
+                if self.u_opt is not None and np.all(np.isfinite(self.u_opt[0]))
+                else np.zeros(self.nu, dtype=np.float64)
+            )
+            return np.clip(fallback, self.u_min, self.u_max)
+
+        if not success:
+            logger.warning(
+                "MPC solver did not reach optimal status (%s); clipping best iterate.",
+                self.solver.stats().get("return_status", "unknown"),
+            )
 
         self.u_opt = u_opt.reshape(-1, self.nu)
-        return u_opt[:self.nu]
+        return np.clip(self.u_opt[0], self.u_min, self.u_max)
 
 
     def action_test(self, state):

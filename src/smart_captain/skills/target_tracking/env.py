@@ -1,37 +1,61 @@
-"""Target tracking environment placeholder."""
+"""Target tracking skill environment (MPC trajectory tracking)."""
 from __future__ import annotations
+
+import gymnasium as gym
+import numpy as np
+from scipy.interpolate import CubicSpline, interp1d
 
 from smart_captain.simulation.compat import BASE_CONFIG, BaseEnvironment
 from smart_captain.skills.base import SkillAdapter
 from smart_captain.skills.target_tracking.config import MPC_CONFIG, TARGET_TRACKING_SPEC
-from scipy.interpolate import interp1d, CubicSpline
-import numpy as np
 
-class TargetTrackingEnv(BaseEnvironment,SkillAdapter):
-    """Placeholder target tracking environment."""
+
+class TargetTrackingEnv(BaseEnvironment, SkillAdapter):
+    """基于参考轨迹与 MPC 预测时域的目标跟踪环境。"""
+
     spec = TARGET_TRACKING_SPEC
 
-    def __init__(self, env_config: dict = BASE_CONFIG, auv = None, train_mode = True, mpc_config: dict = MPC_CONFIG):
+    def __init__(
+        self,
+        env_config: dict = BASE_CONFIG,
+        auv=None,
+        train_mode: bool = True,
+        mpc_config: dict = MPC_CONFIG,
+    ):
         """
         路径跟踪任务分为两种模式：
-        1、测试模式，它将通过傅里叶级数生成一个随机的周期性路径，用于测试这套方法的准确度
-        2、执行模式，直接输入steps作为参考路径
+        1、测试模式，默认生成有界傅里叶曲线（或直线/圆环）用于测试跟踪精度
+        2、执行模式，直接输入 path_steps 作为参考路径点
         """
         SkillAdapter.__init__(self, runtime_env=auv)
         BaseEnvironment.__init__(self, env_config, auv, train_mode)
 
+        self.mpc_config = mpc_config
         self.N = mpc_config["horizon"]
         self.dt = mpc_config["dot_t"]
         self.v_cruise = mpc_config["v_cruise"]
 
-        self._ref_arc = 0.0          
-        self._ref_step = 0           
-        self._lookahead = 0.2      
-
-    def _reset_reference_progress(self):
-        """重置参考进度，在环境 reset 时调用"""
         self._ref_arc = 0.0
         self._ref_step = 0
+        self._lookahead = 0.2
+        self._arc_cache = None
+        self._path_cache = {}
+        self.path_steps = None
+
+        # 覆盖基类 37 维观测空间，声明真实 MPC 观测维度：12 + (N + 1) * 12
+        tracking_obs_dim = int(mpc_config["obs_space"]) * (self.N + 2)
+        self.observation_space = gym.spaces.Box(
+            low=-np.inf,
+            high=np.inf,
+            shape=(tracking_obs_dim,),
+            dtype=np.float32,
+        )
+
+    def _reset_reference_progress(self):
+        """重置参考进度与弧长缓存，在环境 reset 或切换路径时调用。"""
+        self._ref_arc = 0.0
+        self._ref_step = 0
+        self._arc_cache = None
     
     def _generate_random_fourier_path(self, seed=42):
         """
@@ -248,8 +272,8 @@ class TargetTrackingEnv(BaseEnvironment,SkillAdapter):
         """
         基于弧长投影的参考轨迹生成，通过步进方式更新 self._ref_step 和 self._ref_arc。
         """
-        # ---------- 弧长参数化缓存 ----------
-        if not hasattr(self, '_arc_cache'):
+        # ---------- 弧长参数化缓存（与当前曲线函数绑定，切换曲线自动重建） ----------
+        if self._arc_cache is None or self._arc_cache.get("curve_id") != id(p):
             s_samples = np.linspace(0, 1, 500)
             deriv_samples = dpds(s_samples)
             ds = s_samples[1] - s_samples[0]
@@ -257,13 +281,19 @@ class TargetTrackingEnv(BaseEnvironment,SkillAdapter):
             arc_length = np.cumsum(speed_s) * ds
             arc_length = np.concatenate(([0], arc_length[:-1]))
             total_arc = arc_length[-1]
-            s_from_arc = interp1d(arc_length, s_samples, kind='linear', 
-                                fill_value=(0,1), bounds_error=False)
+            s_from_arc = interp1d(
+                arc_length,
+                s_samples,
+                kind="linear",
+                fill_value=(0, 1),
+                bounds_error=False,
+            )
             self._arc_cache = {
-                's_samples': s_samples,
-                'arc_length': arc_length,
-                'total_arc': total_arc,
-                's_from_arc': s_from_arc
+                "curve_id": id(p),
+                "s_samples": s_samples,
+                "arc_length": arc_length,
+                "total_arc": total_arc,
+                "s_from_arc": s_from_arc,
             }
         cache = self._arc_cache
         s_samples = cache['s_samples']
@@ -321,7 +351,8 @@ class TargetTrackingEnv(BaseEnvironment,SkillAdapter):
                 [s_phi*s_theta*c_psi - c_phi*s_psi, s_phi*s_theta*s_psi + c_phi*c_psi, s_phi*c_theta],
                 [c_phi*s_theta*c_psi + s_phi*s_psi, c_phi*s_theta*s_psi - s_phi*c_psi, c_phi*c_theta]
             ])
-            v_body = R_bi.T @ v_inertial
+            # R_bi 已是惯性系 -> 机体系的旋转矩阵，直接左乘惯性速度得到机体系速度
+            v_body = R_bi @ v_inertial
             omega_body = np.zeros(3)
 
             ref[k, 0:3] = pos
@@ -370,7 +401,8 @@ class TargetTrackingEnv(BaseEnvironment,SkillAdapter):
                 [s_phi*s_theta*c_psi - c_phi*s_psi, s_phi*s_theta*s_psi + c_phi*c_psi, s_phi*c_theta],
                 [c_phi*s_theta*c_psi + s_phi*s_psi, c_phi*s_theta*s_psi - s_phi*c_psi, c_phi*c_theta]
             ])
-            v_body = R_bi.T @ v_inertial
+            # R_bi 已是惯性系 -> 机体系的旋转矩阵，直接左乘惯性速度得到机体系速度
+            v_body = R_bi @ v_inertial
             omega_body = np.zeros(3)
         
             ref[k, 0:3] = pos
@@ -423,44 +455,67 @@ class TargetTrackingEnv(BaseEnvironment,SkillAdapter):
     #MPC修改结束
 
     def reset(self, seed=None, return_info=True, options=None):
-        obs, info_dict = super().reset(seed, return_info, options)
+        reset_res = super().reset(seed, True, options)
+        _, info_dict = reset_res
 
         self.goal_pos = self.goal_location
         self.start_pos = self.auv_position
         self.path_steps = None
 
         self._path_cache = {}
-        # 重置参考进度
+        # 重置参考进度与弧长缓存
         self._reset_reference_progress()
 
         p, dpds, L = self._generate_random_fourier_path(seed=42)
         cache_key = tuple(self.goal_location)
         self._path_cache[cache_key] = (p, dpds, L)
         ref = self._generate_ref_from_curve_pos(p, dpds, L, self.auv_position)
-        states = np.zeros(12)
+        states = np.zeros(12, dtype=np.float32)
         states[0:3] = self.auv_position
         states[3:6] = self.auv_attitude
         states[6:9] = self.auv_relative_velocity
         states[9:12] = self.auv_angular_velocity
-        obs = np.concatenate([states, ref.flatten()])
+        obs = np.concatenate([states, ref.astype(np.float32).flatten()])
         self.ref = ref
-        return obs, info_dict
+        if return_info:
+            return obs, info_dict
+        return obs
+
+    def is_done(self):
+        """在基类终止判定基础上融合轨迹完成判定。"""
+        done, cond_idx = super().is_done()
+        if not self.collision_recovery_active and self.get_done():
+            self.goal_reached = True
+            self.episode_state.goal_reached = True
+            self.terminated = True
+            self.truncated = False
+            self.done = True
+            if self.conditions is not None and len(self.conditions) > 0:
+                self.conditions[0] = True
+            if 0 not in cond_idx:
+                cond_idx = [0, *cond_idx]
+            return True, cond_idx
+        return done, cond_idx
 
     def step(self, action):
-        _, reward, done, _, info = super().step(action)
+        _, reward, terminated, truncated, _ = super().step(action)
 
-        obs = self.build_tracking_observation()
-        
-        return obs, reward, done, False, self.info
+        obs = self.build_tracking_observation().astype(np.float32)
+        if hasattr(self, "ref") and self.ref is not None:
+            tracking_pos_error = float(np.linalg.norm(self.auv_position - self.ref[0, 0:3]))
+            self.info["tracking_position_error"] = tracking_pos_error
+        return obs, reward, terminated, truncated, self.info
 
     def get_done(self):
-        # 当参考进度到达终点且AUV也接近终点时判定结束
-        if self._ref_arc >= self._arc_cache['total_arc'] - 0.1:
+        # 当参考进度到达终点且 AUV 也接近终点时判定结束
+        if self._arc_cache is None or getattr(self, "goal_pos", None) is None:
+            return False
+        if self._ref_arc >= self._arc_cache["total_arc"] - 0.1:
             dist_to_goal = np.linalg.norm(self.auv_position - self.goal_pos)
             if dist_to_goal < 1.0 and np.linalg.norm(self.auv_relative_velocity) < 0.2:
                 return True
         return False
-    
+
     def print_path(self):
         print("\nBeginning to print ref:")
         for i in range(self.N + 1):
@@ -470,28 +525,12 @@ class TargetTrackingEnv(BaseEnvironment,SkillAdapter):
             print(f"  att (rad): {goal_state[3:6]}")
             print(f"  vel: {goal_state[6:9]}")
             print(f"  angvel (rad/s): {goal_state[9:12]}")
-    
-    def transfer(self, last_task, return_info=True, options=None):
-        obs, info_dict = super().transfer(last_task, return_info, options)
-        
-        self.goal_pos = self.goal_location
-        self.start_pos = self.auv_position
-        self.path_steps = None
 
+    def sync_state_from(self, other):
+        """从上一个技能环境同步状态，并重置参考轨迹进度。"""
+        super().sync_state_from(other)
+        self.goal_pos = self.goal_location.copy() if self.goal_location is not None else None
+        self.start_pos = self.auv_position.copy()
         self._path_cache = {}
-        # 重置参考进度
         self._reset_reference_progress()
-
-        p, dpds, L = self._generate_random_fourier_path(seed=42)
-        cache_key = tuple(self.goal_location)
-        self._path_cache[cache_key] = (p, dpds, L)
-        ref = self._generate_ref_from_curve_pos(p, dpds, L, self.auv_position)
-        states = np.zeros(12)
-        states[0:3] = self.auv_position
-        states[3:6] = self.auv_attitude
-        states[6:9] = self.auv_relative_velocity
-        states[9:12] = self.auv_angular_velocity
-        obs = np.concatenate([states, ref.flatten()])
-        self.ref = ref
-        return obs, info_dict
     
