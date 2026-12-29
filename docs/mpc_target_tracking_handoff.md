@@ -145,7 +145,7 @@ def __init__(
 - 增加 `build_tracking_observation()`，将当前状态和参考轨迹拼成 MPC 所需观测。
 - `reset()` 和 `step()` 返回适用于 MPC 的观测。
 
-当前 `reset()` 默认将路径缓存初始化为圆形轨迹，因此直接启动 `target_tracking` 时看到 AUV 沿圆环跟踪属于现有代码行为，不是 runtime 自动生成的错误路径。
+当前 `reset()` 默认使用 `_generate_random_fourier_path(seed=42)` 生成测试参考曲线（类中同时保留了 `_generate_circular_path()`、`_generate_straight_path()` 与 `_path_from_steps()` 供按需切换）。
 
 ### 4.5 mode 映射与 HoloOcean 环境绑定
 
@@ -216,9 +216,9 @@ active_env.build_tracking_observation()
 
 ## 5. 当前运行行为
 
-### 5.1 默认路径为何是圆环
+### 5.1 默认参考轨迹说明
 
-`TargetTrackingEnv.reset()` 中直接调用了 `_generate_circular_path()`，并将其写入路径缓存。因此只运行 `target_tracking` 时，MPC 默认跟踪的是以目标点为圆心、以起点距离为半径的圆形路径。
+`TargetTrackingEnv.reset()` 默认调用 `_generate_random_fourier_path(seed=42)` 生成有界傅里叶测试曲线（`_generate_circular_path()` 和 `_generate_straight_path()` 作为备选测试轨迹保留在类中）。
 
 如果后续要跟踪 planner 生成的 waypoints，需要将 waypoints 传入 `generate_reference_trajectory(..., path_steps=...)` 或建立对应的任务参数传递链。目前这部分尚未接入。
 

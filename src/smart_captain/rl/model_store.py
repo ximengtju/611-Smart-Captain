@@ -22,7 +22,10 @@ class ModelSpec:
     @property
     def absolute_path(self) -> Path:
         """Resolve the model path against the repository layout."""
-        return REPO_ROOT / self.relative_path
+        normalized = Path(self.relative_path.replace("\\", "/"))
+        if normalized.is_absolute():
+            return normalized
+        return REPO_ROOT / normalized
 
 
 @dataclass
@@ -33,8 +36,7 @@ class ModelStore:
         "navigation": ModelSpec(
             skill="navigation",
             algorithm="sac",
-            #relative_path=r"F:\611-Smart-Captain-new-main\models\rl\navigation\sac\task1-v0_SAC_1\task1-v0_SAC_1500000.zip",
-            relative_path =r"F:\611-Smart-Captain-new-main\models\rl\navigation\sac\task1-v0_SAC_2\task1-v0_SAC_2000000.zip",
+            relative_path="models/rl/navigation/sac/task1-v0_SAC_2/task1-v0_SAC_2000000.zip",
         ),
         "obstacle_avoidance": ModelSpec(
             skill="obstacle_avoidance",

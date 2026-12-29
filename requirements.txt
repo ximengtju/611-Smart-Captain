@@ -1,13 +1,18 @@
-numpy
-scipy
-matplotlib
-pandas
-cloudpickle
-tqdm
-torch
-gymnasium
-scikit-image
-modelscope
+# 完整运行与训练依赖（含 PyTorch 与 MPC 求解器）
+# 推荐使用 Python >= 3.10；若仅需规划预览或按模块安装，可使用:
+#   pip install -e .              # 轻量规划与编排
+#   pip install -e .[sim,mpc,rl]  # 完整仿真、MPC 与 RL 训练
+
+numpy>=2.0.0,<3.0.0
+scipy>=1.11.0
+matplotlib>=3.7.0
+pandas>=2.0.0
+cloudpickle>=2.2.0
+tqdm>=4.65.0
+torch>=2.1.0
+gymnasium>=0.29.0
+scikit-image>=0.22.0
+casadi>=3.6.0
+tensorboard>=2.14.0
 posix_ipc; platform_system == "Linux"
-pywin32<=228; platform_system == "Windows" and python_version <= "3.7"
-pywin32>=303; platform_system == "Windows" and python_version > "3.7"
+pywin32>=303; platform_system == "Windows"

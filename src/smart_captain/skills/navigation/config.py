@@ -61,7 +61,7 @@ TASK1_SAC_HYPER_PARAMS_DEFAULT = {
     "policy_kwargs": None,
     "verbose": 0,
     "seed": None,
-    "device": "cuda:0",
+    "device": "auto",
     "_init_setup_model": True,
 }
 
@@ -89,7 +89,7 @@ TASK1_SAC_HYPER_PARAMS = {
     "policy_kwargs": None,
     "verbose": 0,
     "seed": None,
-    "device": "cuda:0",
+    "device": "auto",
     "_init_setup_model": True,
 }
 
@@ -114,7 +114,7 @@ NAVIGATION_SPEC = SkillSpec(
     reward_entrypoint="smart_captain.skills.navigation.reward",
     config_entrypoint="smart_captain.skills.navigation.config:NAVIGATION_SPEC",
     metadata={
-        "legacy_source": "F:/HoloOcean-release/BaseEnv/Env_Task1",
+        "legacy_source": "legacy/BaseEnv/Env_Task1",
         "algorithm": "sac",
         "gym_id": "task1-v0",
         "action_order": ("surge", "sway", "heave", "yaw"),

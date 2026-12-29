@@ -1,0 +1,77 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "smart-captain"
+version = "0.2.0"
+description = "LLM + RL/MPC 分层智能控制框架，面向水下无人潜航器（AUV）自主任务执行"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+authors = [
+    { name = "ximengtju" },
+]
+keywords = [
+    "auv",
+    "holoocean",
+    "reinforcement-learning",
+    "llm",
+    "mpc",
+    "robotics",
+]
+dependencies = [
+    "numpy>=2.0.0,<3.0.0",
+]
+
+[project.optional-dependencies]
+sim = [
+    "gymnasium>=0.29.0",
+    "scipy>=1.11.0",
+    "scikit-image>=0.22.0",
+    "matplotlib>=3.7.0",
+    "posix_ipc; platform_system == 'Linux'",
+    "pywin32>=303; platform_system == 'Windows'",
+]
+mpc = [
+    "casadi>=3.6.0",
+    "scipy>=1.11.0",
+]
+rl = [
+    "torch>=2.1.0",
+    "pandas>=2.0.0",
+    "cloudpickle>=2.2.0",
+    "tqdm>=4.65.0",
+    "tensorboard>=2.14.0",
+]
+dev = [
+    "pytest>=8.0.0",
+    "ruff>=0.6.0",
+]
+all = [
+    "smart-captain[sim,mpc,rl]",
+]
+
+[project.scripts]
+smart-captain = "smart_captain.app.mission_runner:cli_main"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["smart_captain*", "holoocean*", "stable_baselines3*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 110
+src = ["src", "scripts", "tests"]
+extend-exclude = ["src/holoocean", "src/stable_baselines3", "third_party"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I"]
+ignore = ["E501"]

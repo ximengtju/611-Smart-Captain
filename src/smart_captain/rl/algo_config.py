@@ -27,7 +27,7 @@ SAC_DEFAULTS = {
     "policy_kwargs": None,
     "verbose": 0,
     "seed": None,
-    "device": "cuda:0",
+    "device": "auto",
     "_init_setup_model": True,
 }
 
@@ -53,7 +53,7 @@ PPO_DEFAULTS = {
     "policy_kwargs": None,
     "verbose": 0,
     "seed": None,
-    "device": "cuda:0",
+    "device": "auto",
     "_init_setup_model": True,
 }
 

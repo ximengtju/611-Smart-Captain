@@ -61,7 +61,7 @@ TASK4_SAC_HYPER_PARAMS = {
     "policy_kwargs": None,
     "verbose": 0,
     "seed": None,
-    "device": "cuda:0",
+    "device": "auto",
     "_init_setup_model": True,
 }
 
@@ -83,7 +83,7 @@ OBSTACLE_AVOIDANCE_SPEC = SkillSpec(
     reward_entrypoint="smart_captain.skills.obstacle_avoidance.reward",
     config_entrypoint="smart_captain.skills.obstacle_avoidance.config:OBSTACLE_AVOIDANCE_SPEC",
     metadata={
-        "legacy_source": "F:/HoloOcean-release/BaseEnv/Env_Task4",
+        "legacy_source": "legacy/BaseEnv/Env_Task4",
         "algorithm": "sac",
         "gym_id": "task4-v0",
         "action_order": ("surge", "sway", "heave", "yaw"),
