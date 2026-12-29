@@ -56,6 +56,19 @@ class TargetTrackingEnv(BaseEnvironment, SkillAdapter):
         self._ref_arc = 0.0
         self._ref_step = 0
         self._arc_cache = None
+
+    def generate_environment(self):
+        """设置目标跟踪终点：若未指定外部目标，则基于当前 AUV 位置生成合理距离的默认终点。
+
+        避免沿用基类写死的 `[0, 0, -50]` 导致与默认起点重合（原地秒结束）或距离
+        `NAV_START` 超过 `max_dist_from_goal`（首步出界失败）。
+        """
+        if self.external_goal is not None:
+            self.goal_location = self.external_goal.copy()
+        else:
+            default_offset = np.array([25.0, 15.0, 0.0], dtype=np.float32)
+            self.goal_location = np.asarray(self.auv_position, dtype=np.float32) + default_offset
+        self.heading_goal_reached = 0.0
     
     def _generate_random_fourier_path(self, seed=42):
         """

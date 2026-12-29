@@ -153,3 +153,10 @@ def test_target_tracking_body_velocity_sign_and_arc_cache_reset():
     env._generate_ref_from_curve_pos(p2, dpds2, length2, env.start_pos)
     assert env._arc_cache["curve_id"] == id(p2)
     assert env._arc_cache["total_arc"] > 20.0
+
+    # 未指定 external_goal 时，generate_environment 应基于当前位置生成合理区间内的目标点
+    env.auv_position = np.array([64.0, 67.0, -290.0], dtype=np.float32)
+    env.external_goal = None
+    env.generate_environment()
+    dist = float(np.linalg.norm(env.goal_location - env.auv_position))
+    assert env.dist_goal_reached_tol < dist < env.max_dist_from_goal

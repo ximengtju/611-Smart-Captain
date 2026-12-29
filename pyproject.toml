@@ -7,7 +7,8 @@ name = "smart-captain"
 version = "0.2.0"
 description = "LLM + RL/MPC 分层智能控制框架，面向水下无人潜航器（AUV）自主任务执行"
 readme = "README.md"
-license = { file = "LICENSE" }
+license = "MIT"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 requires-python = ">=3.10"
 authors = [
     { name = "ximengtju" },
