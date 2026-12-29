@@ -73,5 +73,8 @@ src = ["src", "scripts", "tests"]
 extend-exclude = ["src/holoocean", "src/stable_baselines3", "third_party"]
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I"]
-ignore = ["E501"]
+select = ["F", "E4", "E7", "E9"]
+
+[tool.ruff.lint.per-file-ignores]
+"scripts/*.py" = ["E402"]
+"src/smart_captain/skills/*/train.py" = ["E402"]

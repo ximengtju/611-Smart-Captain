@@ -45,7 +45,7 @@ jobs:
           pip install -e ".[dev]" gymnasium scipy scikit-image
 
       - name: Run Ruff lint
-        run: ruff check src/smart_captain scripts tests
+        run: ruff check --output-format=github src/smart_captain scripts tests
 
       - name: Run unit tests (no HoloOcean simulator required)
         run: pytest -v

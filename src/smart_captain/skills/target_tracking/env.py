@@ -82,7 +82,8 @@ class TargetTrackingEnv(BaseEnvironment, SkillAdapter):
         cos_phase_z = np.random.uniform(0, 2*np.pi, size=n_harm)
         
         # 包络函数 w(s)=s*(1-s)
-        envelope = lambda s: s * (1 - s)
+        def envelope(s):
+            return s * (1 - s)
         
         # 定义扰动函数
         def disturbance(s):
@@ -141,7 +142,6 @@ class TargetTrackingEnv(BaseEnvironment, SkillAdapter):
         # 计算曲线总长度 L = ∫_0^1 |dp/ds| ds
         s_samples = np.linspace(0, 1, 500)
         deriv_samples = dpds(s_samples)
-        ds = s_samples[1] - s_samples[0]
         speed_s = np.linalg.norm(deriv_samples, axis=1)
         L = np.trapezoid(speed_s, s_samples)
         self.T_total = L / self.v_cruise
@@ -323,7 +323,6 @@ class TargetTrackingEnv(BaseEnvironment, SkillAdapter):
 
         # ---------- 3. 生成未来 N+1 步参考状态 ----------
         arc_start = min(self._ref_arc + self._lookahead, total_arc)
-        s_start = float(s_from_arc(arc_start))
 
         ref = np.zeros((self.N+1, 12))
         for k in range(self.N+1):
