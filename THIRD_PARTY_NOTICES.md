@@ -6,12 +6,12 @@
 
 ## 1. HoloOcean
 
-- **路径**：`src/holoocean/`、`third_party/holoocean/engine/`
+- **路径**：`src/holoocean/`
 - **版本**：2.3.0
 - **来源**：https://github.com/byu-holoocean/HoloOcean
 - **许可证**：MIT License
 - **版权声明**：Copyright (c) BYU FRoSt Lab and HoloOcean Contributors
-- **说明**：`src/holoocean/` 为 HoloOcean Python 客户端代码；`third_party/holoocean/engine/` 为 HoloOcean 仿真引擎相关源码与资产。后续版本建议将引擎资产独立托管或通过官方安装包分发，以减小本仓库体积。
+- **说明**：`src/holoocean/` 为 HoloOcean Python 客户端代码。上游 Unreal Engine 仿真引擎与场景资产已从本仓库剥离，运行仿真时请通过 `holoocean.install("Ocean")` 获取官方预编译包。
 
 ---
 

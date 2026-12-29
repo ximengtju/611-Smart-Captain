@@ -71,17 +71,17 @@ src/
 ├── holoocean/                     内嵌 HoloOcean 2.3.0 Python Client
 └── stable_baselines3/             内嵌 Stable Baselines3 2.8.0a4
 scripts/                           命令行运行、训练、评估与手控脚本
-models/                            预训练 RL 模型权重
+models/                            预训练 RL 模型权重（navigation / obstacle_avoidance）
 tests/                             单元测试套件（可在无仿真器环境独立运行）
 docs/                              架构重构方案与交接文档
-third_party/holoocean/engine/      HoloOcean 2.3.0 UE 引擎源码与资产
+third_party/holoocean/             上游 HoloOcean 引擎说明与安装指引（UE 资产已从 Git 剥离）
 ```
 
 ---
 
 ## 🚀 快速开始
 
-> **环境要求**：Python `>= 3.10`（建议 `3.11`），NumPy `2.x`。若需执行真实水下仿真，请先在具备图形/GPU 能力的服务器或主机上安装对应版本的 HoloOcean `Ocean` 场景包。
+> **环境要求**：Python `>= 3.10`（建议 `3.11`），NumPy `2.x`。若需执行真实水下仿真，请安装依赖后执行 `python -c "import holoocean; holoocean.install('Ocean')"` 获取官方 HoloOcean 2.3.0 `Ocean` 场景包（为减小 Git 仓库体积，UE 引擎二进制资产已从仓库剥离）。
 
 ### 1. 安装依赖
 

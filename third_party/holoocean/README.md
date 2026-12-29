@@ -1,9 +1,14 @@
 # third_party/holoocean
 
-本目录用于存放上游 HoloOcean（v2.3.0）仿真引擎相关源码与 Unreal Engine 资产（当前包含 `engine/`）。
+上游 [HoloOcean](https://github.com/byu-holoocean/HoloOcean)（v2.3.0）相关说明。
 
-## 说明与维护建议
+## 获取仿真引擎与场景包
 
-- Python 客户端代码当前位于 `src/holoocean/`，与 `third_party/holoocean/engine/` 同属 HoloOcean 2.3.0 上游体系（遵循 MIT License，详见根目录 `THIRD_PARTY_NOTICES.md`）。
-- 若仅运行任务规划、RL/MPC 控制逻辑或直接使用官方打包好的 HoloOcean `Ocean` 场景二进制包，**无需重新编译 `engine/`**。
-- 为避免 Git 仓库体积持续膨胀，建议后续版本将 `engine/` 剥离为独立 Git Submodule 或通过官方文档指引下载。
+为保持本 Git 仓库轻量、避免提交数百 MB 的 Unreal Engine `.uasset` 二进制资产，上游 UE 引擎源码与二进制场景资产已从 Git 历史中剥离：
+
+- **Python 客户端**：已随 `src/holoocean/` 提供（MIT License，详见根目录 `THIRD_PARTY_NOTICES.md`）。
+- **官方预编译 `Ocean` 场景包（推荐）**：安装本项目依赖后直接运行：
+  ```bash
+  python -c "import holoocean; holoocean.install('Ocean')"
+  ```
+- **如需自定义编译 UE 引擎**：请直接克隆上游仓库 [byu-holoocean/HoloOcean](https://github.com/byu-holoocean/HoloOcean)（`v2.3.0` 标签）并在本目录外独立构建。
