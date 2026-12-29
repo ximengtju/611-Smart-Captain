@@ -59,4 +59,4 @@ def __getattr__(name: str):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-__all__ = ["SKILL_REGISTRY", "SkillSpec", "TargetTrackingEnv", "SearchEnv", "MappingEnv"]
+__all__ = ["SKILL_REGISTRY", "SkillSpec", "TargetTrackingEnv", "SearchEnv", "MappingEnv"]  # noqa: F822

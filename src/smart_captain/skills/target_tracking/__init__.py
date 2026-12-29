@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from smart_captain.skills.target_tracking.config import TARGET_TRACKING_SPEC
 
-__all__ = [
+__all__ = [  # noqa: F822
     "TARGET_TRACKING_SPEC",
     "TargetTrackingEnv",
     "TargetTrackingPolicy",

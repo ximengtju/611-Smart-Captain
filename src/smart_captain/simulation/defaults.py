@@ -164,7 +164,9 @@ DEFAULT_ENV_CONFIG = {
     "w_max": 3.0,
     "p_max": 1.0,
     "q_max": 1.0,
-    "r_max": 1.0,
+    # 注：历史配置中底部的采样半径键 `"r_max": 130` 会覆盖此处偏航角速度上限；
+    # 为兼容已有 SAC 预训练权重的观测归一化，暂保留底部 `"r_max": 130`，此处不再重复定义。
+    "yaw_rate_max": 1.0,
     "max_attitude": np.pi / 2,
     "max_timesteps": 20000,
     "interval_datastorage": 10,

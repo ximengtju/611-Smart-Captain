@@ -186,9 +186,6 @@ class BaseEnvironment(BaseSimulationAdapter, gym.Env):
         self.collision = self.episode_state.collision
         self.goal_reached = self.episode_state.goal_reached
         self.done = self.episode_state.done
-        self.terminated = False
-        self.truncated = False
-        self._owns_auv = bool(train_mode and auv is None)
         self.t_steps = self.episode_state.t_steps
         self.t_total_steps = self.episode_state.t_total_steps
         self.episode = self.episode_state.episode
@@ -635,4 +632,4 @@ def __getattr__(name: str):
         return BaseEnvironment
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
-__all__ = ["BASE_CONFIG", "BaseEnvironment", "Reward"]
+__all__ = ["BASE_CONFIG", "BaseEnvironment", "Reward"]  # noqa: F822
