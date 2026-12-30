@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass, field
 from typing import Any
 from urllib import request
@@ -54,6 +55,7 @@ class ClosedLoopReplanner:
     api_url: str | None = field(default_factory=lambda: os.getenv("SMART_CAPTAIN_LLM_API_URL"))
     api_key: str | None = field(default_factory=lambda: os.getenv("SMART_CAPTAIN_LLM_API_KEY"))
     api_model: str = field(default_factory=lambda: os.getenv("SMART_CAPTAIN_LLM_MODEL", "deepseek-chat"))
+    timeout: float = 60.0
     max_waypoint_jump_m: float = 80.0
     min_safe_depth_z: float = -3.5
     bypass_lateral_offset_m: float = 12.0
@@ -174,13 +176,15 @@ class ClosedLoopReplanner:
                 {
                     "role": "system",
                     "content": (
-                        "你是水下潜航器（AUV）在线闭环重规划器。"
-                        "当前子任务执行受阻或恢复失败，请结合当前位置与障碍信息输出修复后的剩余任务序列。"
-                        '只返回 JSON，格式必须为：{"strategy": "insert_bypass_waypoint|replace_remaining_subtasks|abort_safe_ascent", '
+                        "You are an online closed-loop AUV mission replanner. "
+                        "The current subtask is blocked or failed recovery. Using the vehicle's position, goal, and obstacle clearance, "
+                        "output a repaired sequence of subtasks that first inserts a safe underwater lateral bypass waypoint "
+                        "(offset ~8-12m laterally from the blocked path with z <= -3.5) and then resumes the goal and preserves ALL remaining_subtasks.\n"
+                        'Return ONLY valid JSON: {"strategy": "insert_bypass_waypoint|replace_remaining_subtasks|abort_safe_ascent", '
                         '"rationale": "...", "tasks": [{"skill": "...", "scenario": "...", "sensor_mode": "...", '
-                        '"goal_override": [x, y, z], "description": "..."}]}。'
-                        f"允许的 skill 只有：{', '.join(available_skills)}。"
-                        "坐标 z 必须 <= -2.0（保持在水下安全深度）。"
+                        '"goal_override": [x, y, z], "description": "..."}]}.\n'
+                        f"Allowed skills ONLY: {', '.join(available_skills)}. "
+                        "Every goal_override z coordinate MUST be <= -3.5 (safe underwater depth)."
                     ),
                 },
                 {
@@ -200,9 +204,15 @@ class ClosedLoopReplanner:
             method="POST",
         )
         try:
-            with request.urlopen(req, timeout=20) as response:
+            with request.urlopen(req, timeout=self.timeout) as response:
                 payload = json.loads(response.read().decode("utf-8"))
-            content = payload["choices"][0]["message"]["content"]
+            content = str(payload["choices"][0]["message"]["content"]).strip()
+            if content.startswith("```"):
+                content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content, flags=re.IGNORECASE).strip()
+            start_idx = content.find("{")
+            end_idx = content.rfind("}")
+            if start_idx != -1 and end_idx != -1 and end_idx > start_idx:
+                content = content[start_idx : end_idx + 1]
             parsed = json.loads(content)
             raw_tasks = parsed.get("tasks", [])
             if not isinstance(raw_tasks, list):
@@ -229,6 +239,10 @@ class ClosedLoopReplanner:
                 }
                 if goal_override is not None:
                     params["goal_override"] = goal_override
+                raw_constraints = item.get("constraints")
+                constraints = dict(raw_constraints) if isinstance(raw_constraints, dict) else {"avoid_obstacles": True}
+                constraints.setdefault("blocked_distance", 1.0)
+                constraints.setdefault("safe_distance", 1.5)
                 normalized.append(
                     {
                         "id": f"replan_{replan_index}_task_{idx}",
@@ -236,9 +250,7 @@ class ClosedLoopReplanner:
                         "scenario": scenario,
                         "sensor_mode": item.get("sensor_mode") or failed_subtask.sensor_mode or "radar",
                         "params": params,
-                        "constraints": item.get("constraints")
-                        if isinstance(item.get("constraints"), dict)
-                        else {"avoid_obstacles": True},
+                        "constraints": constraints,
                         "success_condition": item.get("success_condition") or "reach_waypoint",
                         "description": item.get("description")
                         or f"Replanned {skill} after {replan_reason}",

@@ -148,11 +148,18 @@ class StructuredTaskDecomposer:
                     "role": "system",
                     "content": (
                         "You are an AUV mission task decomposer. "
-                        "Decompose the user's Chinese or English underwater mission command into an ordered JSON array of executable skills. "
-                        "Respect explicit negations (e.g. 不要/无需/不用/without/do not/skip) by EXCLUDING negated skills, "
-                        "and preserve the exact chronological execution order implied by the command. "
-                        'Return ONLY a valid JSON object of the form {"tasks": [...]}. '
-                        "Each task object must contain: skill, scenario, sensor_mode, constraints, success_condition, description. "
+                        "Decompose the user's Chinese or English underwater mission command into an ordered JSON array of executable skills.\n"
+                        "Skill definitions:\n"
+                        "- navigation: transit/approach/head to a target area or waypoint.\n"
+                        "- obstacle_avoidance: actively avoid reefs, pier pillars, or obstacles.\n"
+                        "- target_tracking: follow preset 3D waypoints, a reference path, or track a target.\n"
+                        "- search: scan/search/locate a suspicious or lost underwater object.\n"
+                        "- mapping: orbit/circle around an object or dam structure to build a 3D sonar map.\n"
+                        "Rules:\n"
+                        "1. Respect explicit negations (e.g. 不要/无需/不用/without/do not/no need/skip) by EXCLUDING negated skills.\n"
+                        "2. Preserve the exact chronological execution order implied by the command.\n"
+                        '3. Return ONLY a valid JSON object of the form {"tasks": [...]}.\n'
+                        "4. Each task object must contain: skill, scenario, sensor_mode, constraints, success_condition, description.\n"
                         f"Allowed skills ONLY: {', '.join(allowed_skills)}. "
                         f"Allowed scenarios ONLY: {', '.join(sorted(allowed_scenarios))}."
                     ),
