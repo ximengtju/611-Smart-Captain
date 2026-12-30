@@ -56,6 +56,7 @@ class StructuredTaskDecomposer:
     api_url: str | None = field(default_factory=lambda: os.getenv("SMART_CAPTAIN_LLM_API_URL"))
     api_key: str | None = field(default_factory=lambda: os.getenv("SMART_CAPTAIN_LLM_API_KEY"))
     api_model: str = field(default_factory=lambda: os.getenv("SMART_CAPTAIN_LLM_MODEL", "deepseek-chat"))
+    timeout: float = 60.0
     last_source: str = "heuristic"
     last_error: str | None = None
 
@@ -146,13 +147,14 @@ class StructuredTaskDecomposer:
                 {
                     "role": "system",
                     "content": (
-                        "你是AUV任务分解器。"
-                        "请把用户指令分解为任务数组，并只返回JSON。"
-                        '返回格式必须是 {"tasks": [...]}。'
-                        "每个任务对象必须包含字段："
-                        "skill, scenario, sensor_mode, constraints, success_condition, description。"
-                        f"允许的skill只有：{', '.join(allowed_skills)}。"
-                        f"允许的scenario只有：{', '.join(sorted(allowed_scenarios))}。"
+                        "You are an AUV mission task decomposer. "
+                        "Decompose the user's Chinese or English underwater mission command into an ordered JSON array of executable skills. "
+                        "Respect explicit negations (e.g. 不要/无需/不用/without/do not/skip) by EXCLUDING negated skills, "
+                        "and preserve the exact chronological execution order implied by the command. "
+                        'Return ONLY a valid JSON object of the form {"tasks": [...]}. '
+                        "Each task object must contain: skill, scenario, sensor_mode, constraints, success_condition, description. "
+                        f"Allowed skills ONLY: {', '.join(allowed_skills)}. "
+                        f"Allowed scenarios ONLY: {', '.join(sorted(allowed_scenarios))}."
                     ),
                 },
                 {
@@ -175,9 +177,15 @@ class StructuredTaskDecomposer:
             method="POST",
         )
         try:
-            with request.urlopen(req, timeout=20) as response:
+            with request.urlopen(req, timeout=self.timeout) as response:
                 payload = json.loads(response.read().decode("utf-8"))
-            content = payload["choices"][0]["message"]["content"]
+            content = str(payload["choices"][0]["message"]["content"]).strip()
+            if content.startswith("```"):
+                content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content, flags=re.IGNORECASE).strip()
+            start_idx = content.find("{")
+            end_idx = content.rfind("}")
+            if start_idx != -1 and end_idx != -1 and end_idx > start_idx:
+                content = content[start_idx : end_idx + 1]
             parsed = json.loads(content)
             tasks = parsed.get("tasks", [])
             if not isinstance(tasks, list):

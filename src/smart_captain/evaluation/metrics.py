@@ -85,11 +85,21 @@ def apply_ablation_variant(
     else:  # no_recovery
         new_safety = replace(safety, enable_collision_recovery=False, controller_override="hybrid")
 
+    resolved_max_steps = max_steps_override if max_steps_override is not None else mission_cfg.max_steps
+    # 保证 pure_rl (200Hz, substep=1) 与 hybrid/pure_mpc (25Hz, substep=8) 在短时 MPC 任务上享有同等物理仿真时长
+    if (
+        variant == "pure_rl"
+        and max_steps_override is None
+        and resolved_max_steps is not None
+        and resolved_max_steps <= 2500
+    ):
+        resolved_max_steps = resolved_max_steps * 8
+
     return replace(
         mission_cfg,
         safety=new_safety,
         seed=seed_override if seed_override is not None else mission_cfg.seed,
-        max_steps=max_steps_override if max_steps_override is not None else mission_cfg.max_steps,
+        max_steps=resolved_max_steps,
     )
 
 
