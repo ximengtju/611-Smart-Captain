@@ -247,3 +247,55 @@ class TaskDispatcher:
             return decision
 
         return decision
+
+    def apply_replan(
+        self,
+        *,
+        graph: TaskGraph,
+        context: ExecutionContext,
+        failed_subtask: Subtask,
+        replacement_subtasks: list[Subtask],
+        replan_record: dict[str, Any] | None = None,
+    ) -> Subtask | None:
+        """热更新 `TaskGraph`：将失败节点标记为 `REPLANNED` 并替换其后的剩余子任务。"""
+        failed_index = None
+        for idx, st in enumerate(graph.subtasks):
+            if st.id == failed_subtask.id:
+                failed_index = idx
+                break
+        if failed_index is None:
+            raise ValueError(f"Cannot apply replan: subtask '{failed_subtask.id}' not in graph")
+
+        graph.subtasks[failed_index].status = TaskStatus.REPLANNED
+        if failed_subtask.id in context.failed_subtasks:
+            context.failed_subtasks.remove(failed_subtask.id)
+
+        # 保留已完成/历史节点（至 failed_index），用新生成的修复子图替换后续节点
+        graph.subtasks = graph.subtasks[: failed_index + 1] + list(replacement_subtasks)
+        context.replan_count += 1
+        context.replan_requested = False
+        context.replan_reason = None
+
+        record = {
+            "replan_index": context.replan_count,
+            "replaced_subtask_id": failed_subtask.id,
+            "replaced_skill": failed_subtask.skill,
+            **(replan_record or {}),
+        }
+        context.replan_history.append(record)
+        context.decisions.append(
+            {
+                "action": "apply_replan",
+                "subtask_id": failed_subtask.id,
+                "skill": failed_subtask.skill,
+                "reason": record.get("rationale", "replan_applied"),
+                "progress_status": "replanned",
+                "retry_count": 0,
+                "details": record,
+            }
+        )
+
+        next_task = graph.current_subtask()
+        if next_task is not None and next_task.status == TaskStatus.PENDING:
+            self.activate(next_task, context)
+        return next_task

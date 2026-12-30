@@ -15,6 +15,7 @@ class TaskStatus(str, Enum):
     SUCCEEDED = "succeeded"
     FAILED = "failed"
     SKIPPED = "skipped"
+    REPLANNED = "replanned"
 
 
 @dataclass
@@ -64,7 +65,8 @@ class TaskGraph:
     def is_complete(self) -> bool:
         """Return whether all subtasks reached terminal states."""
         return all(
-            subtask.status in {TaskStatus.SUCCEEDED, TaskStatus.FAILED, TaskStatus.SKIPPED}
+            subtask.status
+            in {TaskStatus.SUCCEEDED, TaskStatus.FAILED, TaskStatus.SKIPPED, TaskStatus.REPLANNED}
             for subtask in self.subtasks
         )
 
@@ -95,5 +97,7 @@ class ExecutionContext:
     # graph, world_state, feedback_history, and failed_subtasks together.
     replan_requested: bool = False
     replan_reason: str | None = None
+    replan_count: int = 0
+    replan_history: list[dict[str, Any]] = field(default_factory=list)
     # Decision records make the closed-loop behavior inspectable after a run.
     decisions: list[dict[str, Any]] = field(default_factory=list)

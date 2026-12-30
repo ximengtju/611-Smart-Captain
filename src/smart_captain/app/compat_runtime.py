@@ -17,9 +17,11 @@ from smart_captain.configs.mission_positions import (
     OBSTACLE_GOAL,
 )
 from smart_captain.configs.mission_schema import MissionScenarioConfig
+from smart_captain.llm.replanner import ClosedLoopReplanner
 from smart_captain.orchestration.dispatcher import TaskDispatcher
 from smart_captain.orchestration.evaluator_registry import evaluate_skill_progress
 from smart_captain.orchestration.feedback_adapter import build_feedback_snapshot
+from smart_captain.orchestration.planner import TaskGraphPlanner
 from smart_captain.orchestration.recovery import DecisionAction
 from smart_captain.orchestration.task_graph import TaskStatus
 from smart_captain.rl.agents import LegacyCompatibleAgents
@@ -71,14 +73,22 @@ def build_legacy_plan(config: LegacyRuntimeConfig | None = None) -> LegacyExecut
 class MixedSkillAgents:
     """统一封装 RL 策略组与非 RL 控制器（例如 MPC）的策略路由器。"""
 
-    def __init__(self, rl_agents: Any | None, extra_policies: dict[int, Any] | None = None):
+    def __init__(
+        self,
+        rl_agents: Any | None,
+        extra_policies: dict[int, Any] | None = None,
+        rl_loader_fn: Any | None = None,
+    ):
         self.rl_agents = rl_agents
         self.extra_policies = extra_policies or {}
+        self.rl_loader_fn = rl_loader_fn
         self.current_multi_mode_index = 0
 
     def set_multi_mode_index(self, index: int) -> None:
         self.current_multi_mode_index = index
         if index not in self.extra_policies:
+            if self.rl_agents is None and self.rl_loader_fn is not None:
+                self.rl_agents = self.rl_loader_fn()
             if self.rl_agents is None:
                 raise RuntimeError(
                     f"Cannot switch to RL mode {index}: no RL agents were loaded "
@@ -255,20 +265,24 @@ def _build_mixed_agents(config: LegacyRuntimeConfig, plan: LegacyExecutionPlan) 
             mpc_cfg["d_ang"] = float(mpc_cfg["d_ang"]) * pert.mpc_damping_scale
         extra_policies[MPC_MODE_INDEX] = TargetTrackingPolicy(config=mpc_cfg)
 
-    rl_agents = None
-    if needs_rl:
+    def _load_rl_agents():
         from stable_baselines3 import A2C, PPO, SAC
 
         model_class_dict = {"sac": SAC, "a2c": A2C, "ppo": PPO}
         resolved_paths = [str(resolve_repo_path(p)) for p in config.model_paths]
-        rl_agents = LegacyCompatibleAgents(
+        return LegacyCompatibleAgents(
             model_paths=resolved_paths,
             model_types=config.model_types,
             model_class_dict=model_class_dict,
             mode="multi",
         )
 
-    return MixedSkillAgents(rl_agents=rl_agents, extra_policies=extra_policies)
+    rl_agents = _load_rl_agents() if needs_rl else None
+    return MixedSkillAgents(
+        rl_agents=rl_agents,
+        extra_policies=extra_policies,
+        rl_loader_fn=_load_rl_agents,
+    )
 
 
 def _validate_executable_plan(plan: LegacyExecutionPlan) -> None:
@@ -313,269 +327,111 @@ def create_adapter_backed_legacy_runtime(config: LegacyRuntimeConfig | None = No
     return runtime.adapter, agents, plan
 
 
-def execute_adapter_backed_legacy_plan(config: LegacyRuntimeConfig | None = None) -> dict[str, Any]:
-    """Execute a planned mission on the shared-AUV runtime with closed-loop orchestration."""
-    config = config or LegacyRuntimeConfig()
-    auv, agents, plan = create_adapter_backed_legacy_runtime(config)
+def _replan_settings(config: LegacyRuntimeConfig) -> tuple[bool, int, str]:
+    """解析闭环重规划开关、最大重规划次数与后端模式。"""
+    mission_state = config.world_state.get("mission", {})
+    if config.mission_config is not None:
+        safety = config.mission_config.safety
+        enable = bool(mission_state.get("enable_replanning", safety.enable_replanning))
+        max_replans = int(mission_state.get("max_replans", safety.max_replans))
+        backend = str(mission_state.get("replan_backend", safety.replan_backend))
+    else:
+        enable = bool(mission_state.get("enable_replanning", True))
+        max_replans = int(mission_state.get("max_replans", 3))
+        backend = str(mission_state.get("replan_backend", "auto"))
+    return enable, max(0, max_replans), backend
 
-    try:
-        if not plan.mode_sequence:
-            return _to_jsonable({
-                "mission_id": plan.mission_id,
-                "skills": plan.skill_sequence,
-                "mode_sequence": [],
-                "completed_subtasks": [],
-                "final_info": {},
-                "runtime": "adapter-backed-legacy",
-            })
 
-        dispatcher = TaskDispatcher()
-        context = dispatcher.bootstrap_context(plan.graph, initial_world_state=config.world_state)
-        feedback_record_interval = _feedback_record_interval(config)
-
-        current_subtask_idx = 0
-        total_subtasks = len(plan.mode_sequence)
-        completed_subtasks: list[str] = []
-        final_info: dict[str, Any] = {}
-        step_count = 0
-        max_steps_reached = False
-
-        first_mode = plan.mode_sequence[0]
-        auv.set_multi_mode_index(first_mode)
-        agents.set_multi_mode_index(first_mode)
-
-        active_env = auv.task_env[auv.mode]
-        _set_fixed_goal_for_skill(active_env, plan.skill_sequence[0], config=config)
-
-        obs, info = auv.reset()
-        final_info = info
-        dispatcher.step(plan.graph, context)
-        dispatcher.update_world_state(
-            context,
-            {
-                "mission": {
-                    "active_controller_skill": plan.skill_sequence[0],
-                    "controller_skill": plan.skill_sequence[0],
-                    "task_skill": plan.skill_sequence[0],
-                }
-            },
-        )
-
-        while current_subtask_idx < total_subtasks and not max_steps_reached:
-            subtask_finished = False
-            subtask = plan.graph.subtasks[current_subtask_idx]
-            while not subtask_finished:
-                action, _ = agents.predict(obs)
-                obs, reward, terminated, truncated, info = auv.step(action)
-                done = bool(terminated or truncated)
-                final_info = info
-                step_count += 1
-
-                if config.max_steps is not None and step_count >= config.max_steps:
-                    truncated = True
-                    done = True
-                    max_steps_reached = True
-
-                active_env = auv.task_env[auv.mode]
-                controller_skill = (
-                    context.world_state
-                    .get("mission", {})
-                    .get("active_controller_skill", subtask.skill)
-                )
-                feedback = build_feedback_snapshot(
-                    mission_id=plan.mission_id,
-                    subtask_id=subtask.id,
-                    skill=subtask.skill,
-                    step_count=step_count,
-                    observation=obs,
-                    reward=reward,
-                    done=done,
-                    truncated=truncated,
-                    info=info,
-                    active_env=active_env,
-                    controller_skill=controller_skill,
-                )
-                progress = evaluate_skill_progress(
-                    subtask=subtask,
-                    context=context,
-                    feedback=feedback,
-                )
-                is_key_event = (
-                    progress.status.value != "running"
-                    or done
-                    or truncated
-                    or bool(feedback.collision)
-                    or bool(feedback.goal_reached)
-                )
-                record_history = is_key_event or (step_count % feedback_record_interval == 0)
-                decision = dispatcher.step_with_progress(
-                    graph=plan.graph,
-                    context=context,
-                    progress=progress,
-                    feedback=feedback,
-                    record_history=record_history,
-                )
-                final_info = {
-                    **final_info,
-                    "task_skill": feedback.task_skill,
-                    "controller_skill": feedback.controller_skill,
-                    "progress": progress.to_record(),
-                    "decision": decision.to_record(),
-                    "max_steps_reached": max_steps_reached,
-                }
-
-                if decision.action == DecisionAction.ADVANCE:
-                    subtask_finished = True
-                elif decision.action == DecisionAction.RETRY:
-                    logger.warning(
-                        "Retrying subtask %s (%s), retry_count=%s, reason=%s",
-                        subtask.id,
-                        subtask.skill,
-                        decision.retry_count,
-                        decision.reason,
-                    )
-                    obs, info = _prepare_active_env_after_switch(
-                        active_env,
-                        controller_skill,
-                        goal_override=getattr(active_env, "goal_location", None),
-                        config=config,
-                    )
-                elif decision.action == DecisionAction.SWITCH_SKILL:
-                    details = decision.details or {}
-                    target_skill = details.get("requested_skill")
-                    if target_skill is None:
-                        continue
-
-                    preserved_goal = None
-                    if details.get("preserve_goal", False):
-                        preserved_goal = feedback.goal
-                        if preserved_goal is None:
-                            preserved_goal = getattr(active_env, "goal_location", None)
-
-                    target_mode = _mode_for_skill(plan, target_skill)
-                    if auv.mode != target_mode:
-                        auv.set_multi_mode_index(target_mode)
-                        agents.set_multi_mode_index(target_mode)
-
-                    active_env = auv.task_env[auv.mode]
-                    obs, info = _prepare_active_env_after_switch(
-                        active_env,
-                        target_skill,
-                        goal_override=preserved_goal,
-                        config=config,
-                    )
-                    final_info = {
-                        **getattr(active_env, "info", {}),
-                        "task_skill": subtask.skill,
-                        "controller_skill": target_skill,
-                        "progress": progress.to_record(),
-                        "decision": decision.to_record(),
-                    }
-                    dispatcher.update_world_state(
-                        context,
-                        {
-                            "mission": {
-                                "active_controller_skill": target_skill,
-                                "controller_skill": target_skill,
-                                "task_skill": subtask.skill,
-                            }
-                        },
-                    )
-                    controller_skill = target_skill
-                    print(
-                        f"[reactive-switch] subtask={subtask.skill} "
-                        f"controller={target_skill} goal=preserved"
-                    )
-                elif decision.action in {DecisionAction.REQUEST_REPLAN, DecisionAction.ABORT}:
-                    return _to_jsonable({
-                        "mission_id": plan.mission_id,
-                        "skills": plan.skill_sequence,
-                        "mode_sequence": plan.mode_sequence,
-                        "step_count": step_count,
-                        "max_steps_reached": max_steps_reached,
-                        "completed_subtasks": context.completed_subtasks,
-                        "failed_subtasks": context.failed_subtasks,
-                        "replan_requested": context.replan_requested,
-                        "replan_reason": context.replan_reason,
-                        "final_info": final_info,
-                        "world_state": context.world_state,
-                        "progress_by_subtask": context.progress_by_subtask,
-                        "feedback_record_interval": feedback_record_interval,
-                        "feedback_tail": context.feedback_history[-10:],
-                        "decisions": context.decisions,
-                        "runtime": "adapter-backed-legacy",
-                    })
-                elif max_steps_reached:
-                    subtask_finished = True
-
-                if step_count % 100 == 0 and hasattr(auv, "task_env"):
-                    active_env = auv.task_env[auv.mode]
-                    goal = getattr(active_env, "goal_location", None)
-                    position = getattr(active_env, "auv_position", None)
-                    velocity = getattr(active_env, "auv_relative_velocity", None)
-                    if goal is not None and position is not None:
-                        goal_arr = np.asarray(goal, dtype=np.float32)
-                        position_arr = np.asarray(position, dtype=np.float32)
-                        distance = float(np.linalg.norm(goal_arr - position_arr))
-                        speed = (
-                            float(np.linalg.norm(np.asarray(velocity, dtype=np.float32)))
-                            if velocity is not None
-                            else float("nan")
-                        )
-                        nearest_text = (
-                            f"{feedback.nearest_obstacle_distance:.2f}"
-                            if feedback.nearest_obstacle_distance is not None
-                            else "nan"
-                        )
-                        print(
-                            f"[step {step_count}] "
-                            f"task={subtask.skill} "
-                            f"model={controller_skill} "
-                            f"nearest_obs={nearest_text} "
-                            f"goal={goal_arr.round(1).tolist()} "
-                            f"position={position_arr.round(1).tolist()} "
-                            f"distance={distance:.1f} "
-                            f"speed={speed:.3f}"
-                        )
-
-            if subtask.status == TaskStatus.SUCCEEDED and subtask.id not in completed_subtasks:
-                completed_subtasks.append(subtask.id)
-            current_subtask_idx += 1
-            if current_subtask_idx < total_subtasks and not max_steps_reached:
-                next_mode = plan.mode_sequence[current_subtask_idx]
-                next_skill = plan.skill_sequence[current_subtask_idx]
-                auv.set_multi_mode_index(next_mode)
-                agents.set_multi_mode_index(next_mode)
-
-                active_env = auv.task_env[auv.mode]
-                print(f"[handoff] from={subtask.skill} to={next_skill} mode=continuous")
-                obs, info = _prepare_active_env_after_switch(active_env, next_skill, config=config)
-                final_info = {
-                    **info,
-                    "task_skill": next_skill,
-                    "controller_skill": next_skill,
-                }
-                dispatcher.update_world_state(
-                    context,
-                    {
-                        "mission": {
-                            "active_controller_skill": next_skill,
-                            "controller_skill": next_skill,
-                            "task_skill": next_skill,
-                        }
-                    },
-                )
-
+def run_closed_loop_mission(
+    *,
+    auv: Any,
+    agents: Any,
+    plan: LegacyExecutionPlan,
+    config: LegacyRuntimeConfig,
+    replanner: ClosedLoopReplanner | None = None,
+) -> dict[str, Any]:
+    """在已创建的共享 AUV 运行时上执行闭环任务编排、安全切换与在线重规划。"""
+    if not plan.mode_sequence:
         return _to_jsonable({
             "mission_id": plan.mission_id,
             "skills": plan.skill_sequence,
-            "mode_sequence": plan.mode_sequence,
+            "mode_sequence": [],
+            "completed_subtasks": [],
+            "failed_subtasks": [],
+            "replan_count": 0,
+            "replan_history": [],
+            "switch_count": 0,
+            "total_control_energy": 0.0,
+            "collision_steps": 0,
+            "trajectory_trace": [],
+            "final_info": {},
+            "runtime": "adapter-backed-legacy",
+        })
+
+    dispatcher = TaskDispatcher()
+    graph_planner = TaskGraphPlanner()
+    context = dispatcher.bootstrap_context(plan.graph, initial_world_state=config.world_state)
+    feedback_record_interval = _feedback_record_interval(config)
+    enable_replanning, max_replans, replan_backend = _replan_settings(config)
+    active_replanner = replanner or ClosedLoopReplanner(backend=replan_backend)
+
+    mode_sequence = list(plan.mode_sequence)
+    skill_sequence = list(plan.skill_sequence)
+    current_subtask_idx = 0
+    completed_subtasks: list[str] = []
+    final_info: dict[str, Any] = {}
+    step_count = 0
+    max_steps_reached = False
+    switch_count = 0
+    collision_steps = 0
+    total_control_energy = 0.0
+    trajectory_trace: list[dict[str, Any]] = []
+
+    first_mode = mode_sequence[0]
+    first_subtask = plan.graph.subtasks[0]
+    auv.set_multi_mode_index(first_mode)
+    agents.set_multi_mode_index(first_mode)
+
+    active_env = auv.task_env[auv.mode]
+    first_goal_override = first_subtask.params.get("goal_override")
+    _set_fixed_goal_for_skill(
+        active_env,
+        skill_sequence[0],
+        goal_override=first_goal_override,
+        config=config,
+    )
+
+    obs, info = auv.reset()
+    final_info = info
+    dispatcher.step(plan.graph, context)
+    dispatcher.update_world_state(
+        context,
+        {
+            "mission": {
+                "active_controller_skill": skill_sequence[0],
+                "controller_skill": skill_sequence[0],
+                "task_skill": skill_sequence[0],
+            }
+        },
+    )
+
+    def _build_summary() -> dict[str, Any]:
+        return _to_jsonable({
+            "mission_id": plan.mission_id,
+            "skills": skill_sequence,
+            "mode_sequence": mode_sequence,
             "step_count": step_count,
             "max_steps_reached": max_steps_reached,
             "completed_subtasks": completed_subtasks,
             "failed_subtasks": context.failed_subtasks,
             "replan_requested": context.replan_requested,
             "replan_reason": context.replan_reason,
+            "replan_count": context.replan_count,
+            "replan_history": context.replan_history,
+            "switch_count": switch_count,
+            "collision_steps": collision_steps,
+            "total_control_energy": total_control_energy,
+            "trajectory_trace": trajectory_trace,
             "final_info": final_info,
             "world_state": context.world_state,
             "progress_by_subtask": context.progress_by_subtask,
@@ -584,6 +440,274 @@ def execute_adapter_backed_legacy_plan(config: LegacyRuntimeConfig | None = None
             "decisions": context.decisions,
             "runtime": "adapter-backed-legacy",
         })
+
+    while current_subtask_idx < len(plan.graph.subtasks) and not max_steps_reached:
+        subtask_finished = False
+        subtask = plan.graph.subtasks[current_subtask_idx]
+        while not subtask_finished:
+            action, _ = agents.predict(obs)
+            obs, reward, terminated, truncated, info = auv.step(action)
+            done = bool(terminated or truncated)
+            final_info = info
+            step_count += 1
+            total_control_energy += float(info.get("control_energy_step", 0.0))
+
+            if config.max_steps is not None and step_count >= config.max_steps:
+                truncated = True
+                done = True
+                max_steps_reached = True
+
+            active_env = auv.task_env[auv.mode]
+            controller_skill = (
+                context.world_state
+                .get("mission", {})
+                .get("active_controller_skill", subtask.skill)
+            )
+            feedback = build_feedback_snapshot(
+                mission_id=plan.mission_id,
+                subtask_id=subtask.id,
+                skill=subtask.skill,
+                step_count=step_count,
+                observation=obs,
+                reward=reward,
+                done=done,
+                truncated=truncated,
+                info=info,
+                active_env=active_env,
+                controller_skill=controller_skill,
+            )
+            if feedback.collision:
+                collision_steps += 1
+
+            progress = evaluate_skill_progress(
+                subtask=subtask,
+                context=context,
+                feedback=feedback,
+            )
+            is_key_event = (
+                progress.status.value != "running"
+                or done
+                or truncated
+                or bool(feedback.collision)
+                or bool(feedback.goal_reached)
+            )
+            record_history = is_key_event or (step_count % feedback_record_interval == 0)
+            decision = dispatcher.step_with_progress(
+                graph=plan.graph,
+                context=context,
+                progress=progress,
+                feedback=feedback,
+                record_history=record_history,
+            )
+            if record_history:
+                trajectory_trace.append({
+                    "step": step_count,
+                    "subtask_id": subtask.id,
+                    "task_skill": subtask.skill,
+                    "controller_skill": controller_skill,
+                    "position": feedback.position,
+                    "velocity": feedback.velocity,
+                    "goal": feedback.goal,
+                    "nearest_obstacle_distance": feedback.nearest_obstacle_distance,
+                    "decision": decision.action.value,
+                    "applied_action": info.get("applied_action"),
+                })
+
+            final_info = {
+                **final_info,
+                "task_skill": feedback.task_skill,
+                "controller_skill": feedback.controller_skill,
+                "progress": progress.to_record(),
+                "decision": decision.to_record(),
+                "max_steps_reached": max_steps_reached,
+            }
+
+            if decision.action == DecisionAction.ADVANCE:
+                subtask_finished = True
+            elif decision.action == DecisionAction.RETRY:
+                logger.warning(
+                    "Retrying subtask %s (%s), retry_count=%s, reason=%s",
+                    subtask.id,
+                    subtask.skill,
+                    decision.retry_count,
+                    decision.reason,
+                )
+                obs, info = _prepare_active_env_after_switch(
+                    active_env,
+                    controller_skill,
+                    goal_override=getattr(active_env, "goal_location", None),
+                    config=config,
+                )
+            elif decision.action == DecisionAction.SWITCH_SKILL:
+                details = decision.details or {}
+                target_skill = details.get("requested_skill")
+                if target_skill is None:
+                    continue
+
+                preserved_goal = None
+                if details.get("preserve_goal", False):
+                    preserved_goal = feedback.goal
+                    if preserved_goal is None:
+                        preserved_goal = getattr(active_env, "goal_location", None)
+
+                target_mode = _mode_for_skill(plan, target_skill)
+                if auv.mode != target_mode:
+                    auv.set_multi_mode_index(target_mode)
+                    agents.set_multi_mode_index(target_mode)
+                    switch_count += 1
+
+                active_env = auv.task_env[auv.mode]
+                obs, info = _prepare_active_env_after_switch(
+                    active_env,
+                    target_skill,
+                    goal_override=preserved_goal,
+                    config=config,
+                )
+                final_info = {
+                    **getattr(active_env, "info", {}),
+                    "task_skill": subtask.skill,
+                    "controller_skill": target_skill,
+                    "progress": progress.to_record(),
+                    "decision": decision.to_record(),
+                }
+                dispatcher.update_world_state(
+                    context,
+                    {
+                        "mission": {
+                            "active_controller_skill": target_skill,
+                            "controller_skill": target_skill,
+                            "task_skill": subtask.skill,
+                        }
+                    },
+                )
+                controller_skill = target_skill
+                print(
+                    f"[reactive-switch] subtask={subtask.skill} "
+                    f"controller={target_skill} goal=preserved"
+                )
+            elif decision.action == DecisionAction.REQUEST_REPLAN:
+                can_replan = (
+                    enable_replanning
+                    and not max_steps_reached
+                    and context.replan_count < max_replans
+                )
+                if not can_replan:
+                    return _build_summary()
+
+                remaining_subtasks = plan.graph.subtasks[current_subtask_idx + 1 :]
+                replan_result = active_replanner.replan(
+                    command=plan.command,
+                    failed_subtask=subtask,
+                    replan_reason=decision.reason,
+                    remaining_subtasks=remaining_subtasks,
+                    world_state=context.world_state,
+                    replan_index=context.replan_count + 1,
+                )
+                if not replan_result.subtasks:
+                    return _build_summary()
+
+                replacement_subtasks = [
+                    graph_planner.build_subtask(index=idx, payload=payload)
+                    for idx, payload in enumerate(replan_result.subtasks)
+                ]
+                dispatcher.apply_replan(
+                    graph=plan.graph,
+                    context=context,
+                    failed_subtask=subtask,
+                    replacement_subtasks=replacement_subtasks,
+                    replan_record=replan_result.to_record(),
+                )
+                # 同步刷新模式与技能序列，并跳至重规划生成的新首节点继续执行
+                new_modes = [_mode_for_skill(plan, st.skill) for st in replacement_subtasks]
+                new_skills = [st.skill for st in replacement_subtasks]
+                mode_sequence = mode_sequence[: current_subtask_idx + 1] + new_modes
+                skill_sequence = skill_sequence[: current_subtask_idx + 1] + new_skills
+                print(
+                    f"[replan #{context.replan_count}] source={replan_result.source} "
+                    f"strategy={replan_result.strategy} new_skills={new_skills}"
+                )
+                subtask_finished = True
+            elif decision.action == DecisionAction.ABORT:
+                return _build_summary()
+            elif max_steps_reached:
+                subtask_finished = True
+
+            if step_count % 100 == 0 and hasattr(auv, "task_env"):
+                active_env = auv.task_env[auv.mode]
+                goal = getattr(active_env, "goal_location", None)
+                position = getattr(active_env, "auv_position", None)
+                velocity = getattr(active_env, "auv_relative_velocity", None)
+                if goal is not None and position is not None:
+                    goal_arr = np.asarray(goal, dtype=np.float32)
+                    position_arr = np.asarray(position, dtype=np.float32)
+                    distance = float(np.linalg.norm(goal_arr - position_arr))
+                    speed = (
+                        float(np.linalg.norm(np.asarray(velocity, dtype=np.float32)))
+                        if velocity is not None
+                        else float("nan")
+                    )
+                    nearest_text = (
+                        f"{feedback.nearest_obstacle_distance:.2f}"
+                        if feedback.nearest_obstacle_distance is not None
+                        else "nan"
+                    )
+                    print(
+                        f"[step {step_count}] "
+                        f"task={subtask.skill} "
+                        f"model={controller_skill} "
+                        f"nearest_obs={nearest_text} "
+                        f"goal={goal_arr.round(1).tolist()} "
+                        f"position={position_arr.round(1).tolist()} "
+                        f"distance={distance:.1f} "
+                        f"speed={speed:.3f}"
+                    )
+
+        if subtask.status == TaskStatus.SUCCEEDED and subtask.id not in completed_subtasks:
+            completed_subtasks.append(subtask.id)
+        current_subtask_idx += 1
+        if current_subtask_idx < len(plan.graph.subtasks) and not max_steps_reached:
+            next_subtask = plan.graph.subtasks[current_subtask_idx]
+            next_mode = mode_sequence[current_subtask_idx]
+            next_skill = skill_sequence[current_subtask_idx]
+            if auv.mode != next_mode:
+                switch_count += 1
+            auv.set_multi_mode_index(next_mode)
+            agents.set_multi_mode_index(next_mode)
+
+            active_env = auv.task_env[auv.mode]
+            next_goal_override = next_subtask.params.get("goal_override")
+            print(f"[handoff] from={subtask.skill} to={next_skill} mode=continuous")
+            obs, info = _prepare_active_env_after_switch(
+                active_env,
+                next_skill,
+                goal_override=next_goal_override,
+                config=config,
+            )
+            final_info = {
+                **info,
+                "task_skill": next_skill,
+                "controller_skill": next_skill,
+            }
+            dispatcher.update_world_state(
+                context,
+                {
+                    "mission": {
+                        "active_controller_skill": next_skill,
+                        "controller_skill": next_skill,
+                        "task_skill": next_skill,
+                    }
+                },
+            )
+
+    return _build_summary()
+
+
+def execute_adapter_backed_legacy_plan(config: LegacyRuntimeConfig | None = None) -> dict[str, Any]:
+    """Execute a planned mission on the shared-AUV runtime with closed-loop orchestration."""
+    config = config or LegacyRuntimeConfig()
+    auv, agents, plan = create_adapter_backed_legacy_runtime(config)
+    try:
+        return run_closed_loop_mission(auv=auv, agents=agents, plan=plan, config=config)
     finally:
         if hasattr(auv, "close"):
             auv.close()
