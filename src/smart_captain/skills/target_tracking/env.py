@@ -41,6 +41,8 @@ class TargetTrackingEnv(BaseEnvironment, SkillAdapter):
         self._arc_cache = None
         self._path_cache = {}
         self.path_steps = None
+        self.external_waypoints: np.ndarray | None = None
+        self.trajectory_mode: str = "fourier"
 
         # 覆盖基类 37 维观测空间，声明真实 MPC 观测维度：12 + (N + 1) * 12
         tracking_obs_dim = int(mpc_config["obs_space"]) * (self.N + 2)
@@ -56,6 +58,36 @@ class TargetTrackingEnv(BaseEnvironment, SkillAdapter):
         self._ref_arc = 0.0
         self._ref_step = 0
         self._arc_cache = None
+
+    def set_waypoints(self, waypoints) -> None:
+        """设置外部规划器或任务配置传入的 3D 航路点序列并切换至 waypoints 模式。"""
+        pts = np.asarray(waypoints, dtype=np.float64)
+        if pts.ndim != 2 or pts.shape[1] != 3 or pts.shape[0] < 2:
+            raise ValueError("waypoints must be an (M, 3) array with at least 2 points")
+        self.external_waypoints = pts.copy()
+        self.path_steps = self.external_waypoints
+        self.trajectory_mode = "waypoints"
+        self.external_goal = pts[-1].astype(np.float32)
+        self._path_cache = {}
+        self._reset_reference_progress()
+
+    def clear_waypoints(self) -> None:
+        """清除外部 waypoints，恢复默认测试曲线模式。"""
+        self.external_waypoints = None
+        self.path_steps = None
+        if self.trajectory_mode == "waypoints":
+            self.trajectory_mode = "fourier"
+        self._path_cache = {}
+        self._reset_reference_progress()
+
+    def set_trajectory_mode(self, mode: str) -> None:
+        """选择参考轨迹类型：'waypoints' | 'circular' | 'straight' | 'fourier'。"""
+        valid = {"waypoints", "circular", "straight", "fourier"}
+        if mode not in valid:
+            raise ValueError(f"Unsupported trajectory_mode '{mode}', choose from {sorted(valid)}")
+        self.trajectory_mode = mode
+        self._path_cache = {}
+        self._reset_reference_progress()
 
     def generate_environment(self):
         """设置目标跟踪终点：若未指定外部目标，则基于当前 AUV 位置生成合理距离的默认终点。
@@ -180,40 +212,46 @@ class TargetTrackingEnv(BaseEnvironment, SkillAdapter):
         return p, dpds, L
 
     def _path_from_steps(self, steps, current_pos):
-        # 确保起点与当前AUV位置一致
-        steps = steps.copy()
-        steps[0] = current_pos
-    
-        # 参数化：按累计弦长归一化 s ∈ [0,1]
-        diffs = np.diff(steps, axis=0)
+        # 将当前位置作为曲线起点，并自动过滤重合或过近点以防 CubicSpline 报非严格递增错误
+        raw_steps = np.asarray(steps, dtype=np.float64).copy()
+        start_pt = np.asarray(current_pos, dtype=np.float64).reshape(1, 3)
+        if np.linalg.norm(raw_steps[0] - start_pt[0]) < 0.25:
+            raw_steps[0] = start_pt[0]
+            candidates = raw_steps
+        else:
+            candidates = np.vstack([start_pt, raw_steps])
+
+        filtered = [candidates[0]]
+        for pt in candidates[1:]:
+            if float(np.linalg.norm(pt - filtered[-1])) >= 0.15:
+                filtered.append(pt)
+        if len(filtered) < 2:
+            filtered.append(filtered[0] + np.array([2.0, 0.0, 0.0], dtype=np.float64))
+        steps_clean = np.asarray(filtered, dtype=np.float64)
+
+        diffs = np.diff(steps_clean, axis=0)
         seg_lengths = np.linalg.norm(diffs, axis=1)
-        cum_len = np.concatenate(([0], np.cumsum(seg_lengths)))
-        total_len = cum_len[-1]
-        s_param = cum_len / total_len   # 离散点对应的s值
-    
-        # 对每个维度分别进行三次样条插值
-        cs_x = CubicSpline(s_param, steps[:, 0], bc_type='clamped')
-        cs_y = CubicSpline(s_param, steps[:, 1], bc_type='clamped')
-        cs_z = CubicSpline(s_param, steps[:, 2], bc_type='clamped')
-    
+        cum_len = np.concatenate(([0.0], np.cumsum(seg_lengths)))
+        total_len = float(cum_len[-1])
+        s_param = cum_len / max(total_len, 1e-6)
+
+        cs_x = CubicSpline(s_param, steps_clean[:, 0], bc_type="clamped")
+        cs_y = CubicSpline(s_param, steps_clean[:, 1], bc_type="clamped")
+        cs_z = CubicSpline(s_param, steps_clean[:, 2], bc_type="clamped")
+
         def p(s):
             s_arr = np.atleast_1d(s)
-            x = cs_x(s_arr)
-            y = cs_y(s_arr)
-            z = cs_z(s_arr)
-            return np.stack([x, y, z], axis=-1)
-    
+            return np.stack([cs_x(s_arr), cs_y(s_arr), cs_z(s_arr)], axis=-1)
+
         def dpds(s):
             s_arr = np.atleast_1d(s)
-            dx = cs_x.derivative()(s_arr)
-            dy = cs_y.derivative()(s_arr)
-            dz = cs_z.derivative()(s_arr)
-            return np.stack([dx, dy, dz], axis=-1)
-    
-        # 总长度直接用 total_len（注意：样条曲线长度会略有不同，但可作为参考）
-        L = total_len
-        self.T_total = L / self.v_cruise
-        return p, dpds, L
+            return np.stack(
+                [cs_x.derivative()(s_arr), cs_y.derivative()(s_arr), cs_z.derivative()(s_arr)],
+                axis=-1,
+            )
+
+        self.T_total = total_len / self.v_cruise
+        return p, dpds, total_len
     
     def _generate_circular_path(self):
         C = self.goal_pos                 # 圆心
@@ -424,24 +462,38 @@ class TargetTrackingEnv(BaseEnvironment, SkillAdapter):
     
         return ref
 
-    def generate_reference_trajectory(self, current_pos, goal_pos, path_steps=None, use_straight_line=False):
-        """
-        根据当前模式调用对应的参考生成函数。
-        统一使用基于位置 + 进度记忆的方法（_generate_ref_from_curve_pos）。
-        """
-        if path_steps is not None:
-            p, dpds, L = self._path_from_steps(path_steps, current_pos)
-            return self._generate_ref_from_curve_pos(p, dpds, L, current_pos)
-        else:
-            cache_key = tuple(goal_pos)
-            if not hasattr(self, '_path_cache'):
-                self._path_cache = {}
+    def _build_or_get_curve(self, current_pos, goal_pos, path_steps=None, use_straight_line=False):
+        """根据当前轨迹模式与缓存返回 `(p, dpds, L)`。"""
+        effective_steps = path_steps if path_steps is not None else self.external_waypoints
+        if not hasattr(self, "_path_cache"):
+            self._path_cache = {}
+
+        if effective_steps is not None:
+            cache_key = ("waypoints", tuple(np.asarray(effective_steps, dtype=np.float64).round(3).flatten()))
             if cache_key not in self._path_cache:
-                p, dpds, L = self._generate_random_fourier_path()
-                self._path_cache[cache_key] = (p, dpds, L)
+                self._path_cache[cache_key] = self._path_from_steps(effective_steps, current_pos)
+            return self._path_cache[cache_key]
+
+        mode = "straight" if use_straight_line else self.trajectory_mode
+        cache_key = (mode, tuple(np.asarray(goal_pos, dtype=np.float64).round(3)))
+        if cache_key not in self._path_cache:
+            if mode == "circular":
+                self._path_cache[cache_key] = self._generate_circular_path()
+            elif mode == "straight":
+                self._path_cache[cache_key] = self._generate_straight_path()
             else:
-                p, dpds, L = self._path_cache[cache_key]
-            return self._generate_ref_from_curve_pos(p, dpds, L, current_pos)
+                self._path_cache[cache_key] = self._generate_random_fourier_path(seed=42)
+        return self._path_cache[cache_key]
+
+    def generate_reference_trajectory(self, current_pos, goal_pos, path_steps=None, use_straight_line=False):
+        """根据当前模式调用对应的参考生成函数。"""
+        p, dpds, L = self._build_or_get_curve(
+            current_pos=current_pos,
+            goal_pos=goal_pos,
+            path_steps=path_steps,
+            use_straight_line=use_straight_line,
+        )
+        return self._generate_ref_from_curve_pos(p, dpds, L, current_pos)
 
     #MPC修改
     def build_tracking_observation(self):
@@ -471,24 +523,12 @@ class TargetTrackingEnv(BaseEnvironment, SkillAdapter):
         _, info_dict = reset_res
 
         self.goal_pos = self.goal_location
-        self.start_pos = self.auv_position
-        self.path_steps = None
+        self.start_pos = self.auv_position.copy()
 
         self._path_cache = {}
-        # 重置参考进度与弧长缓存
         self._reset_reference_progress()
 
-        p, dpds, L = self._generate_random_fourier_path(seed=42)
-        cache_key = tuple(self.goal_location)
-        self._path_cache[cache_key] = (p, dpds, L)
-        ref = self._generate_ref_from_curve_pos(p, dpds, L, self.auv_position)
-        states = np.zeros(12, dtype=np.float32)
-        states[0:3] = self.auv_position
-        states[3:6] = self.auv_attitude
-        states[6:9] = self.auv_relative_velocity
-        states[9:12] = self.auv_angular_velocity
-        obs = np.concatenate([states, ref.astype(np.float32).flatten()])
-        self.ref = ref
+        obs = self.build_tracking_observation().astype(np.float32)
         if return_info:
             return obs, info_dict
         return obs

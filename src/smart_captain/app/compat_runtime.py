@@ -34,6 +34,8 @@ from smart_captain.utils.paths import resolve_repo_path
 logger = get_logger(__name__)
 
 MPC_MODE_INDEX = 2
+MPC_MODE_INDICES = {2, 3, 4}
+MPC_SKILLS = {"target_tracking", "search", "mapping"}
 
 
 def _default_legacy_model_paths() -> list[str]:
@@ -208,11 +210,54 @@ def _to_jsonable(value):
     return value
 
 
+def _apply_skill_runtime_params(
+    active_env,
+    skill: str,
+    *,
+    config: LegacyRuntimeConfig | None = None,
+    world_state: dict[str, Any] | None = None,
+    subtask_params: dict[str, Any] | None = None,
+) -> None:
+    """将 waypoints、目标中心与上游发现的 detected_target 注入到对应技能环境。"""
+    mission_cfg = config.mission_config if config is not None else None
+    mission_ws = (world_state or {}).get("mission", {})
+    subtask_params = subtask_params or {}
+
+    if skill == "target_tracking" and hasattr(active_env, "set_waypoints"):
+        wps = subtask_params.get("waypoints")
+        if wps is None and mission_cfg is not None:
+            wps = mission_cfg.waypoints
+        if wps is None:
+            wps = mission_ws.get("waypoints")
+        if wps is not None:
+            active_env.set_waypoints(wps)
+    elif skill == "search" and hasattr(active_env, "set_target_location"):
+        target = (
+            subtask_params.get("target_location")
+            or (mission_cfg.target_location if mission_cfg is not None else None)
+            or mission_ws.get("target_location")
+        )
+        if target is not None:
+            active_env.set_target_location(target)
+    elif skill == "mapping" and hasattr(active_env, "set_target_center"):
+        # 优先使用上游 search 技能写入 world_state 的 detected_target，实现感知->测绘闭环
+        center = (
+            mission_ws.get("detected_target")
+            or subtask_params.get("target_location")
+            or (mission_cfg.target_location if mission_cfg is not None else None)
+            or mission_ws.get("target_location")
+        )
+        if center is not None:
+            active_env.set_target_center(center)
+
+
 def _prepare_active_env_after_switch(
     active_env,
     skill: str,
     goal_override=None,
     config: LegacyRuntimeConfig | None = None,
+    world_state: dict[str, Any] | None = None,
+    subtask_params: dict[str, Any] | None = None,
 ):
     """Continue from the previous skill state without resetting HoloOcean."""
     active_env.done = False
@@ -223,13 +268,20 @@ def _prepare_active_env_after_switch(
         active_env.episode_state.done = False
         active_env.episode_state.goal_reached = False
 
+    _apply_skill_runtime_params(
+        active_env,
+        skill,
+        config=config,
+        world_state=world_state,
+        subtask_params=subtask_params,
+    )
     _set_fixed_goal_for_skill(active_env, skill, goal_override=goal_override, config=config)
     active_env.generate_environment()
     active_env.update_navigation_errors()
     active_env.delta_d_list = [active_env.delta_d]
     if hasattr(active_env, "episode_state"):
         active_env.episode_state.delta_d_history = active_env.delta_d_list
-    if skill == "target_tracking" and hasattr(active_env, "build_tracking_observation"):
+    if skill in MPC_SKILLS and hasattr(active_env, "build_tracking_observation"):
         obs = active_env.build_tracking_observation()
     else:
         obs = active_env.observe()
@@ -248,9 +300,9 @@ def _feedback_record_interval(config: LegacyRuntimeConfig) -> int:
 
 
 def _build_mixed_agents(config: LegacyRuntimeConfig, plan: LegacyExecutionPlan) -> MixedSkillAgents:
-    """按任务计划按需装配 RL 模型与 MPC 策略；纯 MPC 任务跳过 RL 模型加载。"""
-    needs_mpc = MPC_MODE_INDEX in plan.mode_sequence
-    needs_rl = any(mode != MPC_MODE_INDEX for mode in plan.mode_sequence)
+    """按任务计划按需装配 RL 模型与共享 MPC 策略；纯 MPC 任务跳过 RL 模型加载。"""
+    needs_mpc = any(mode in MPC_MODE_INDICES for mode in plan.mode_sequence)
+    needs_rl = any(mode not in MPC_MODE_INDICES for mode in plan.mode_sequence)
 
     extra_policies: dict[int, Any] = {}
     if needs_mpc:
@@ -263,7 +315,10 @@ def _build_mixed_agents(config: LegacyRuntimeConfig, plan: LegacyExecutionPlan) 
             mpc_cfg["m"] = float(mpc_cfg["m"]) * pert.mpc_mass_scale
             mpc_cfg["d_lin"] = float(mpc_cfg["d_lin"]) * pert.mpc_damping_scale
             mpc_cfg["d_ang"] = float(mpc_cfg["d_ang"]) * pert.mpc_damping_scale
-        extra_policies[MPC_MODE_INDEX] = TargetTrackingPolicy(config=mpc_cfg)
+        # target_tracking (2), search (3), mapping (4) 共享同一个已编译 CasADi MPC 求解器
+        shared_mpc_policy = TargetTrackingPolicy(config=mpc_cfg)
+        for mpc_mode in MPC_MODE_INDICES:
+            extra_policies[mpc_mode] = shared_mpc_policy
 
     def _load_rl_agents():
         from stable_baselines3 import A2C, PPO, SAC
@@ -394,6 +449,13 @@ def run_closed_loop_mission(
 
     active_env = auv.task_env[auv.mode]
     first_goal_override = first_subtask.params.get("goal_override")
+    _apply_skill_runtime_params(
+        active_env,
+        skill_sequence[0],
+        config=config,
+        world_state=context.world_state,
+        subtask_params=first_subtask.params,
+    )
     _set_fixed_goal_for_skill(
         active_env,
         skill_sequence[0],
@@ -682,6 +744,8 @@ def run_closed_loop_mission(
                 next_skill,
                 goal_override=next_goal_override,
                 config=config,
+                world_state=context.world_state,
+                subtask_params=next_subtask.params,
             )
             final_info = {
                 **info,

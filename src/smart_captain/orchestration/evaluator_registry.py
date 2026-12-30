@@ -22,6 +22,8 @@ EVALUATOR_REGISTRY: dict[str, str] = {
         "ObstacleAvoidanceEvaluator"
     ),
     "target_tracking": "smart_captain.skills.target_tracking.evaluator:TargetTrackingEvaluator",
+    "search": "smart_captain.skills.search.evaluator:SearchEvaluator",
+    "mapping": "smart_captain.skills.mapping.evaluator:MappingEvaluator",
 }
 
 

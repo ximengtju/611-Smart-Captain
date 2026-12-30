@@ -33,11 +33,10 @@ class LegacyModeBridge:
         "navigation": 0,
         "obstacle_avoidance": 1,
         "target_tracking": 2,
+        "search": 3,
+        "mapping": 4,
     })
-    placeholder_fallback_mode: dict[str, int] = field(default_factory=lambda: {
-        "search": 0,
-        "mapping": 0,
-    })
+    placeholder_fallback_mode: dict[str, int] = field(default_factory=dict)
     allow_placeholder_fallback: bool = False
     runtime_layout: LegacySharedAUVLayout = field(default_factory=lambda: LegacySharedAUVLayout(
         scenario_cfg={"source": "smart_captain.simulation.defaults:DEFAULT_ENV_CONFIG['auv_config']"},
@@ -56,6 +55,16 @@ class LegacyModeBridge:
                 mode_index=2,
                 skill_name="target_tracking",
                 env_import_path="smart_captain.skills.target_tracking.env:TargetTrackingEnv",
+            ),
+            LegacyTaskBinding(
+                mode_index=3,
+                skill_name="search",
+                env_import_path="smart_captain.skills.search.env:SearchEnv",
+            ),
+            LegacyTaskBinding(
+                mode_index=4,
+                skill_name="mapping",
+                env_import_path="smart_captain.skills.mapping.env:MappingEnv",
             ),
         ],
         sync_state_on_switch=True,

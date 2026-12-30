@@ -7,38 +7,18 @@
 from __future__ import annotations
 
 from smart_captain.skills.base import SkillSpec
+from smart_captain.skills.mapping.config import MAPPING_SPEC
 from smart_captain.skills.navigation.config import NAVIGATION_SPEC
 from smart_captain.skills.obstacle_avoidance.config import OBSTACLE_AVOIDANCE_SPEC
+from smart_captain.skills.search.config import SEARCH_SPEC
 from smart_captain.skills.target_tracking.config import TARGET_TRACKING_SPEC
 
 SKILL_REGISTRY: dict[str, SkillSpec] = {
     NAVIGATION_SPEC.name: NAVIGATION_SPEC,
     OBSTACLE_AVOIDANCE_SPEC.name: OBSTACLE_AVOIDANCE_SPEC,
     TARGET_TRACKING_SPEC.name: TARGET_TRACKING_SPEC,
-    "search": SkillSpec(
-        name="search",
-        env_cls="smart_captain.skills.search.env:SearchEnv",
-        policy_cls="smart_captain.skills.search.policy:SearchPolicy",
-        default_scenario="dam",
-        observation_dim=37,
-        action_dim=4,
-        description="Placeholder search skill (not yet implemented).",
-        default_sensors=("dynamics", "velocity", "imaging_sonar"),
-        tags=("search", "perception", "placeholder"),
-        metadata={"implemented": False},
-    ),
-    "mapping": SkillSpec(
-        name="mapping",
-        env_cls="smart_captain.skills.mapping.env:MappingEnv",
-        policy_cls="smart_captain.skills.mapping.policy:MappingPolicy",
-        default_scenario="dam",
-        observation_dim=37,
-        action_dim=4,
-        description="Placeholder mapping skill (not yet implemented).",
-        default_sensors=("dynamics", "velocity", "imaging_sonar"),
-        tags=("mapping", "perception", "placeholder"),
-        metadata={"implemented": False},
-    ),
+    SEARCH_SPEC.name: SEARCH_SPEC,
+    MAPPING_SPEC.name: MAPPING_SPEC,
 }
 
 

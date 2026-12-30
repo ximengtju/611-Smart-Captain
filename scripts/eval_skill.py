@@ -25,7 +25,7 @@ from smart_captain.rl.evaluator import evaluate_policy_episodes
 from smart_captain.rl.model_store import ModelStore
 
 
-EVALUABLE_SKILLS = ("navigation", "obstacle_avoidance", "target_tracking")
+EVALUABLE_SKILLS = ("navigation", "obstacle_avoidance", "target_tracking", "search", "mapping")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -105,7 +105,7 @@ def main(argv: list[str] | None = None) -> None:
     policy_cls = resolve_skill_policy_class(args.skill)
 
     env = env_cls(env_config=env_config, auv=None, train_mode=True)
-    if args.skill == "target_tracking":
+    if args.skill in {"target_tracking", "search", "mapping"}:
         policy = policy_cls()
     else:
         policy = policy_cls(model_path=resolved_model_path, device=args.device)

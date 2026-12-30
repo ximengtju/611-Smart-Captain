@@ -120,15 +120,27 @@ def test_api_failure_records_last_error_and_falls_back():
 
 
 def test_bridge_flags_placeholder_skills_instead_of_mapping_to_navigation():
-    """占位技能 search/mapping 不应静默映射为 navigation (mode 0)，执行前应显式拦截。"""
+    """已实现的 5 大技能均应正常绑定，未注册的占位技能仍须被显式拦截。"""
     bridge = LegacyModeBridge()
     plan = bridge.build_plan("先导航，再搜索，最后测绘")
     assert plan.skill_sequence == ["navigation", "search", "mapping"]
-    assert plan.mode_sequence == [0]
-    assert plan.unsupported_skills == ["search", "mapping"]
+    assert plan.mode_sequence == [0, 3, 4]
+    assert plan.unsupported_skills == []
 
+    # 对人工构造的未绑定技能应继续抛出 NotImplementedError
+    from smart_captain.app.bridge import LegacyExecutionPlan
+
+    unimplemented_plan = LegacyExecutionPlan(
+        mission_id="test_unimpl",
+        command="dock",
+        mode_sequence=[],
+        skill_sequence=["docking"],
+        subtask_ids=["task_0"],
+        graph=plan.graph,
+        unsupported_skills=["docking"],
+    )
     with pytest.raises(NotImplementedError):
-        _validate_executable_plan(plan)
+        _validate_executable_plan(unimplemented_plan)
 
 
 def test_mission_runner_plan_only_and_legacy_preview():
