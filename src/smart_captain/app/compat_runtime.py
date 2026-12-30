@@ -16,6 +16,7 @@ from smart_captain.configs.mission_positions import (
     NAV_START,
     OBSTACLE_GOAL,
 )
+from smart_captain.configs.mission_schema import MissionScenarioConfig
 from smart_captain.orchestration.dispatcher import TaskDispatcher
 from smart_captain.orchestration.evaluator_registry import evaluate_skill_progress
 from smart_captain.orchestration.feedback_adapter import build_feedback_snapshot
@@ -23,6 +24,7 @@ from smart_captain.orchestration.recovery import DecisionAction
 from smart_captain.orchestration.task_graph import TaskStatus
 from smart_captain.rl.agents import LegacyCompatibleAgents
 from smart_captain.rl.model_store import ModelStore
+from smart_captain.simulation.core.scenario_manager import build_env_config_for_scenario
 from smart_captain.simulation.defaults import DEFAULT_ENV_CONFIG
 from smart_captain.utils.logging import get_logger
 from smart_captain.utils.paths import resolve_repo_path
@@ -52,6 +54,7 @@ class LegacyRuntimeConfig:
     world_state: dict[str, Any] = field(default_factory=dict)
     max_steps: int | None = None
     show_viewport: bool = True
+    mission_config: MissionScenarioConfig | None = None
 
 
 def build_legacy_plan(config: LegacyRuntimeConfig | None = None) -> LegacyExecutionPlan:
@@ -129,16 +132,31 @@ def preview_legacy_plan(config: LegacyRuntimeConfig | None = None) -> dict[str, 
     }
 
 
-def _build_fixed_start_env_config() -> dict[str, Any]:
-    """Apply mission_positions.py start pose to a copied runtime config."""
+def _build_fixed_start_env_config(config: LegacyRuntimeConfig | None = None) -> dict[str, Any]:
+    """根据 `MissionScenarioConfig` 或默认 `mission_positions.py` 构造仿真环境配置。"""
+    mission_cfg = config.mission_config if config is not None else None
+    if mission_cfg is not None:
+        return build_env_config_for_scenario(
+            world=mission_cfg.world,
+            start_position=mission_cfg.start_position,
+            start_rotation=mission_cfg.start_rotation,
+            sensors=mission_cfg.sensors,
+            perturbation=mission_cfg.perturbation.to_dict(),
+            enable_collision_recovery=mission_cfg.safety.enable_collision_recovery,
+            seed=mission_cfg.seed,
+            base_config=DEFAULT_ENV_CONFIG,
+        )
     env_config = copy.deepcopy(DEFAULT_ENV_CONFIG)
     env_config["auv_config"]["agents"][0]["location"] = NAV_START
     env_config["auv_config"]["agents"][0]["rotation"] = NAV_ROTATION
     return env_config
 
 
-def _fixed_goal_for_skill(skill: str):
-    """Return the configured goal for skills with fixed mission endpoints."""
+def _fixed_goal_for_skill(skill: str, config: LegacyRuntimeConfig | None = None):
+    """Return the configured goal for skills with mission-config or default endpoints."""
+    mission_cfg = config.mission_config if config is not None else None
+    if mission_cfg is not None and skill in mission_cfg.skill_goals:
+        return mission_cfg.skill_goals[skill]
     if skill == "navigation":
         return NAV_GOAL
     if skill == "obstacle_avoidance":
@@ -146,9 +164,14 @@ def _fixed_goal_for_skill(skill: str):
     return None
 
 
-def _set_fixed_goal_for_skill(active_env, skill: str, goal_override=None) -> None:
+def _set_fixed_goal_for_skill(
+    active_env,
+    skill: str,
+    goal_override=None,
+    config: LegacyRuntimeConfig | None = None,
+) -> None:
     """Set the active environment goal when the mission config defines one."""
-    goal = goal_override if goal_override is not None else _fixed_goal_for_skill(skill)
+    goal = goal_override if goal_override is not None else _fixed_goal_for_skill(skill, config=config)
     if goal is not None:
         active_env.set_goal(goal)
 
@@ -175,7 +198,12 @@ def _to_jsonable(value):
     return value
 
 
-def _prepare_active_env_after_switch(active_env, skill: str, goal_override=None):
+def _prepare_active_env_after_switch(
+    active_env,
+    skill: str,
+    goal_override=None,
+    config: LegacyRuntimeConfig | None = None,
+):
     """Continue from the previous skill state without resetting HoloOcean."""
     active_env.done = False
     active_env.terminated = False
@@ -185,7 +213,7 @@ def _prepare_active_env_after_switch(active_env, skill: str, goal_override=None)
         active_env.episode_state.done = False
         active_env.episode_state.goal_reached = False
 
-    _set_fixed_goal_for_skill(active_env, skill, goal_override=goal_override)
+    _set_fixed_goal_for_skill(active_env, skill, goal_override=goal_override, config=config)
     active_env.generate_environment()
     active_env.update_navigation_errors()
     active_env.delta_d_list = [active_env.delta_d]
@@ -216,9 +244,16 @@ def _build_mixed_agents(config: LegacyRuntimeConfig, plan: LegacyExecutionPlan) 
 
     extra_policies: dict[int, Any] = {}
     if needs_mpc:
+        from smart_captain.skills.target_tracking.config import MPC_CONFIG
         from smart_captain.skills.target_tracking.policy import TargetTrackingPolicy
 
-        extra_policies[MPC_MODE_INDEX] = TargetTrackingPolicy()
+        mpc_cfg = copy.deepcopy(MPC_CONFIG)
+        if config.mission_config is not None:
+            pert = config.mission_config.perturbation
+            mpc_cfg["m"] = float(mpc_cfg["m"]) * pert.mpc_mass_scale
+            mpc_cfg["d_lin"] = float(mpc_cfg["d_lin"]) * pert.mpc_damping_scale
+            mpc_cfg["d_ang"] = float(mpc_cfg["d_ang"]) * pert.mpc_damping_scale
+        extra_policies[MPC_MODE_INDEX] = TargetTrackingPolicy(config=mpc_cfg)
 
     rl_agents = None
     if needs_rl:
@@ -267,7 +302,7 @@ def create_adapter_backed_legacy_runtime(config: LegacyRuntimeConfig | None = No
     plan = build_legacy_plan(config)
     _validate_executable_plan(plan)
 
-    env_config = _build_fixed_start_env_config()
+    env_config = _build_fixed_start_env_config(config)
     runtime = create_shared_auv_runtime(
         layout=plan.runtime_layout,
         env_config=env_config,
@@ -310,7 +345,7 @@ def execute_adapter_backed_legacy_plan(config: LegacyRuntimeConfig | None = None
         agents.set_multi_mode_index(first_mode)
 
         active_env = auv.task_env[auv.mode]
-        _set_fixed_goal_for_skill(active_env, plan.skill_sequence[0])
+        _set_fixed_goal_for_skill(active_env, plan.skill_sequence[0], config=config)
 
         obs, info = auv.reset()
         final_info = info
@@ -403,6 +438,7 @@ def execute_adapter_backed_legacy_plan(config: LegacyRuntimeConfig | None = None
                         active_env,
                         controller_skill,
                         goal_override=getattr(active_env, "goal_location", None),
+                        config=config,
                     )
                 elif decision.action == DecisionAction.SWITCH_SKILL:
                     details = decision.details or {}
@@ -426,6 +462,7 @@ def execute_adapter_backed_legacy_plan(config: LegacyRuntimeConfig | None = None
                         active_env,
                         target_skill,
                         goal_override=preserved_goal,
+                        config=config,
                     )
                     final_info = {
                         **getattr(active_env, "info", {}),
@@ -512,7 +549,7 @@ def execute_adapter_backed_legacy_plan(config: LegacyRuntimeConfig | None = None
 
                 active_env = auv.task_env[auv.mode]
                 print(f"[handoff] from={subtask.skill} to={next_skill} mode=continuous")
-                obs, info = _prepare_active_env_after_switch(active_env, next_skill)
+                obs, info = _prepare_active_env_after_switch(active_env, next_skill, config=config)
                 final_info = {
                     **info,
                     "task_skill": next_skill,

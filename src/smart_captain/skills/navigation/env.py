@@ -53,9 +53,9 @@ def task1_navigation_config(env_config: dict) -> dict:
     }
 
     scenario_cfg = config.get("auv_config", {})
-    #控制初始化场景
-    #scenario_cfg["world"] = "PierHarbor"
-    scenario_cfg["world"] = "OpenWater"
+    # 尊重上游传入的场景配置（OpenWater / PierHarbor / Dam），仅在缺失时兜底为 OpenWater
+    if not scenario_cfg.get("world"):
+        scenario_cfg["world"] = "OpenWater"
     if scenario_cfg.get("agents"):
         agent_cfg = scenario_cfg["agents"][0]
         if agent_cfg.get("location") == DEFAULT_OPEN_WATER_START:

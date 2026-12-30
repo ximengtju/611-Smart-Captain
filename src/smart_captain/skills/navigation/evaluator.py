@@ -187,18 +187,27 @@ class NavigationEvaluator:
             feedback.distance_to_goal is not None
             and feedback.distance_to_goal <= approach_radius
         )
+        mission_state = context.world_state.get("mission", {})
+        enable_reactive_switch = bool(mission_state.get("enable_reactive_obstacle_switch", True))
+        enable_hysteresis_resume = bool(mission_state.get("enable_hysteresis_resume", True))
+        effective_resume_distance = (
+            obstacle_resume_distance if enable_hysteresis_resume else obstacle_switch_distance
+        )
+
         near_obstacle = (
-            feedback.nearest_obstacle_distance is not None
+            enable_reactive_switch
+            and feedback.nearest_obstacle_distance is not None
             and feedback.nearest_obstacle_distance < obstacle_switch_distance
         )
         clear_to_resume_navigation = (
-            feedback.controller_skill == "obstacle_avoidance"
+            enable_reactive_switch
+            and feedback.controller_skill == "obstacle_avoidance"
             and feedback.nearest_obstacle_distance is not None
-            and feedback.nearest_obstacle_distance >= obstacle_resume_distance
+            and feedback.nearest_obstacle_distance >= effective_resume_distance
         )
         skill_state["in_approach_zone"] = in_approach_zone
         skill_state["near_obstacle"] = near_obstacle
-        skill_state["obstacle_resume_distance"] = obstacle_resume_distance
+        skill_state["obstacle_resume_distance"] = effective_resume_distance
 
         # if feedback.collision:
         #     status = ProgressStatus.FAILED

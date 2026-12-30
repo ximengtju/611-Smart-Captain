@@ -134,13 +134,26 @@ class BaseEnvironment(BaseSimulationAdapter, gym.Env):
         self.truncated = False
         self._owns_auv = bool(train_mode and auv is None)
 #######################################################################################
-        #碰撞恢复
+        # 碰撞恢复与消融开关
+        self.enable_collision_recovery = bool(self.config.get("enable_collision_recovery", True))
         self.collision_distance = float(self.config.get("collision_distance", 0.7))
         self.collision_recovery_safe_distance = float(self.config.get("collision_recovery_safe_distance", 8.0))
         self.collision_recovery_stop_steps = int(self.config.get("collision_recovery_stop_steps", 400))
         self.collision_recovery_clear_steps = int(self.config.get("collision_recovery_clear_steps", 100))
         self.collision_recovery_max_steps = int(self.config.get("collision_recovery_max_steps", 2000))
         self.collision_recovery_heave = float(self.config.get("collision_recovery_heave", 8.0))
+
+        # 水下物理与感知扰动参数（默认全零，不影响标准运行）
+        pert = self.config.get("perturbation") or {}
+        self.current_velocity = np.asarray(pert.get("current_velocity", (0.0, 0.0, 0.0)), dtype=np.float32)
+        self.current_oscillation_amp = np.asarray(
+            pert.get("current_oscillation_amp", (0.0, 0.0, 0.0)), dtype=np.float32
+        )
+        self.current_oscillation_freq_hz = float(pert.get("current_oscillation_freq_hz", 0.05))
+        self.rangefinder_noise_std = max(0.0, float(pert.get("rangefinder_noise_std", 0.0)))
+        self.rangefinder_dropout_prob = min(0.95, max(0.0, float(pert.get("rangefinder_dropout_prob", 0.0))))
+        self._pert_rng = np.random.default_rng(self.config.get("seed"))
+        self.last_sensor_return: dict[str, Any] = {}
 
         self.nearest_obstacle_distance = None
         self.collision_recovery_active = False
@@ -333,7 +346,11 @@ class BaseEnvironment(BaseSimulationAdapter, gym.Env):
         if self.collision_recovery_active:
             success = False
 
-        terminal_collision = self.collision_recovery_failed
+        terminal_collision = (
+            self.collision_recovery_failed
+            if self.enable_collision_recovery
+            else self.collision
+        )
 
         terminated = bool(success or out_of_dist or out_of_att or terminal_collision)
         truncated = bool(timeout and not terminated)
@@ -473,26 +490,70 @@ class BaseEnvironment(BaseSimulationAdapter, gym.Env):
             self.collision_recovery_active = False
             self.collision_recovery_failed = True
 
+    def _instantaneous_current_velocity(self) -> np.ndarray:
+        """计算当前仿真时刻的惯性系水流速度矢量（恒定 + 正弦时变）。"""
+        if not np.any(self.current_velocity) and not np.any(self.current_oscillation_amp):
+            return np.zeros(3, dtype=np.float32)
+        t_sec = self.t_total_steps * self.dt
+        osc = self.current_oscillation_amp * np.sin(
+            2.0 * np.pi * self.current_oscillation_freq_hz * t_sec
+        )
+        return (self.current_velocity + osc).astype(np.float32)
+
+    def _apply_current_disturbance_to_action(self, action: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """将水流惯性系速度折算为等效机体系推力扰动（基于线性阻尼等效模型）。"""
+        v_curr_inertial = self._instantaneous_current_velocity()
+        if not np.any(v_curr_inertial):
+            return action, v_curr_inertial
+        phi, theta, psi = self.auv_attitude
+        c_phi, s_phi = np.cos(phi), np.sin(phi)
+        c_theta, s_theta = np.cos(theta), np.sin(theta)
+        c_psi, s_psi = np.cos(psi), np.sin(psi)
+        r_bi = np.array(
+            [
+                [c_theta * c_psi, c_theta * s_psi, -s_theta],
+                [s_phi * s_theta * c_psi - c_phi * s_psi, s_phi * s_theta * s_psi + c_phi * c_psi, s_phi * c_theta],
+                [c_phi * s_theta * c_psi + s_phi * s_psi, c_phi * s_theta * s_psi - s_phi * c_psi, c_phi * c_theta],
+            ],
+            dtype=np.float32,
+        )
+        v_curr_body = r_bi @ v_curr_inertial
+        # 以等效线性阻尼增益（~8.0 N/(m/s)）映射为 surge/sway/heave 等效扰动动作
+        disturbed = action.copy()
+        disturbed[0] += 8.0 * v_curr_body[0]
+        disturbed[1] += 8.0 * v_curr_body[1]
+        disturbed[2] += 8.0 * v_curr_body[2]
+        return disturbed, v_curr_inertial
+
+    def _apply_rangefinder_perturbation(self) -> None:
+        """向原始测距射线注入高斯噪声与随机丢帧（若已配置）。"""
+        if self.rangefinder_noise_std <= 0.0 and self.rangefinder_dropout_prob <= 0.0:
+            return
+        dists = self.rangefinder.intersection_distances.copy()
+        if self.rangefinder_noise_std > 0.0:
+            noise = self._pert_rng.normal(0.0, self.rangefinder_noise_std, size=dists.shape)
+            dists = dists + noise.astype(np.float32)
+        if self.rangefinder_dropout_prob > 0.0:
+            drop_mask = self._pert_rng.random(size=dists.shape) < self.rangefinder_dropout_prob
+            dists = np.where(drop_mask, self.radar_max_dist, dists)
+        self.rangefinder.intersection_distances = np.clip(dists, 0.0, self.radar_max_dist).astype(np.float32)
+
 #########################################################################
 
     def step(self, action: np.ndarray):
-
-        # action = np.asarray(action, dtype=np.float32)
-        # action = np.clip(action, self.action_space.low, self.action_space.high)
-        # command = self.action_to_command(action)
-
-        ##增加碰撞恢复动作考虑
-        # 未碰撞：使用模型动作
-        # 碰撞恢复中：忽略模型动作，强制执行恢复动作
-        if self.collision_recovery_active:
+        # 未碰撞：使用模型动作；碰撞恢复中：忽略模型动作，强制执行恢复动作
+        if self.enable_collision_recovery and self.collision_recovery_active:
             action = self._collision_recovery_action()
         else:
             action = np.asarray(action, dtype=np.float32)
 
         action = np.clip(action, self.action_space.low, self.action_space.high)
-        command = self.action_to_command(action)
+        effective_action, v_curr = self._apply_current_disturbance_to_action(action)
+        command = self.action_to_command(effective_action)
+        control_energy_step = float(np.sum(np.square(command)) * self.dt)
 
         sensor_return = self.AUV.step(command)
+        self.last_sensor_return = sensor_return
         dynamics_obs = sensor_return["DynamicsSensor"]
         velocity_obs = sensor_return["VelocitySensor"]
         self.auv_attitude = self.angle_conversion(dynamics_obs[15:18])
@@ -500,22 +561,23 @@ class BaseEnvironment(BaseSimulationAdapter, gym.Env):
         self.auv_relative_velocity = np.asarray(velocity_obs, dtype=np.float32)
         self.auv_angular_velocity = dynamics_obs[12:15].astype(np.float32)
         self.rangefinder.update_from_sensor_return(sensor_return)
+        self._apply_rangefinder_perturbation()
         self.radar = self.rangefinder
         self.radar_intersec_dist = self.rangefinder.reduced_distances
 
-        # self.collision = self.update_body_collision(self.radar_intersec_dist)
-        # self.episode_state.collision = self.collision
-        # 新版碰撞检测
         self.nearest_obstacle_distance = self._nearest_range_distance()
         self.collision = (
-                self.nearest_obstacle_distance is not None
-                and self.nearest_obstacle_distance <= self.collision_distance
+            self.nearest_obstacle_distance is not None
+            and self.nearest_obstacle_distance <= self.collision_distance
         )
 
-        if self.collision:
-            self._activate_collision_recovery()
-
-        self._update_collision_recovery()
+        if self.enable_collision_recovery:
+            if self.collision:
+                self._activate_collision_recovery()
+            self._update_collision_recovery()
+        else:
+            if self.collision:
+                self.collision_count += 1
         self.episode_state.collision = self.collision
 
         errors = self._update_navigation_state()
@@ -563,6 +625,9 @@ class BaseEnvironment(BaseSimulationAdapter, gym.Env):
             "collision_recovery_failed": self.collision_recovery_failed,
             "collision_count": self.collision_count,
             "applied_action": action.copy(),
+            "thruster_command": command.copy(),
+            "control_energy_step": control_energy_step,
+            "current_velocity": v_curr.copy(),
         }
         return self.observation, self.last_reward, self.terminated, self.truncated, self.info
 

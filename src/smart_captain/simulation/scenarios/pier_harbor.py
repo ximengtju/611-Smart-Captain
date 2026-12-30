@@ -1,17 +1,24 @@
-"""Pier Harbor scenario spec."""
+"""PierHarbor scenario spec with complete HoveringAUV sensor suite."""
 
 from __future__ import annotations
 
-from smart_captain.simulation.core.scenario_manager import ScenarioSpec
+from smart_captain.simulation.core.scenario_manager import (
+    ScenarioSpec,
+    build_hovering_auv_sensors,
+)
 
 
 class PierHarborScenario:
-    """Default Pier Harbor setup matching the current hovering environment."""
+    """Pier Harbor structured-port scenario."""
 
     @staticmethod
-    def default() -> ScenarioSpec:
+    def default(
+        *,
+        include_imaging_sonar: bool = False,
+        include_rgb_camera: bool = False,
+    ) -> ScenarioSpec:
         return ScenarioSpec(
-            name="Hovering",
+            name="PierHarborMission",
             world="PierHarbor",
             package_name="Ocean",
             main_agent="auv0",
@@ -20,19 +27,13 @@ class PierHarborScenario:
                 {
                     "agent_name": "auv0",
                     "agent_type": "HoveringAUV",
-                    "sensors": [
-                        {
-                            "sensor_type": "DynamicsSensor",
-                            "socket": "COM",
-                            "configuration": {
-                                "UseCOM": True,
-                                "UseRPY": True,
-                            },
-                        },
-                        {"sensor_type": "VelocitySensor", "socket": "IMUSocket"},
-                    ],
+                    "sensors": build_hovering_auv_sensors(
+                        include_rangefinder=True,
+                        include_imaging_sonar=include_imaging_sonar,
+                        include_rgb_camera=include_rgb_camera,
+                    ),
                     "control_scheme": 0,
-                    "location": [0, 0, -10],
+                    "location": [0.0, 0.0, -5.0],
                     "rotation": [0.0, 0.0, 0.0],
                 }
             ],
