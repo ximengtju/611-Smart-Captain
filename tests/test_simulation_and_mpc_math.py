@@ -130,10 +130,12 @@ def test_target_tracking_body_velocity_sign_and_arc_cache_reset():
     pytest.importorskip("scipy")
     pytest.importorskip("skimage")
 
+    from smart_captain.skills.target_tracking.config import MPC_CONFIG
     from smart_captain.skills.target_tracking.env import TargetTrackingEnv
 
+    expected_dim = int(MPC_CONFIG["obs_space"]) * (int(MPC_CONFIG["horizon"]) + 2)
     env = TargetTrackingEnv(auv=object(), train_mode=False)
-    assert env.observation_space.shape == (624,)
+    assert env.observation_space.shape == (expected_dim,)
 
     # 构造沿 +Y 方向的直线轨迹：(0,0,-10) -> (0,10,-10)
     env.start_pos = np.array([0.0, 0.0, -10.0], dtype=np.float64)

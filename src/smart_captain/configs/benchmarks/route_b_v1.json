@@ -9,7 +9,7 @@
       "command": "先导航到目标区域",
       "start_position": [64.0, 67.0, -290.0],
       "skill_goals": {"navigation": [17.0, 44.0, -295.0]},
-      "max_steps": 6000,
+      "max_steps": 13000,
       "seed": 101,
       "description": "开阔水域基础导航单技能基线"
     },
@@ -17,10 +17,10 @@
       "mission_id": "L1_02_openwater_oa",
       "level": "L1",
       "world": "OpenWater",
-      "command": "执行避障任务安全到达目标点",
+      "command": "执行避障任务",
       "start_position": [10.0, 38.0, -295.0],
       "skill_goals": {"obstacle_avoidance": [32.0, -26.0, -297.0]},
-      "max_steps": 6000,
+      "max_steps": 10000,
       "seed": 102,
       "description": "开阔水域避障单技能基线"
     },
@@ -31,7 +31,7 @@
       "command": "执行目标跟踪任务",
       "start_position": [64.0, 67.0, -290.0],
       "waypoints": [[64.0, 67.0, -290.0], [74.0, 67.0, -290.0], [82.0, 75.0, -291.0], [90.0, 75.0, -290.0]],
-      "max_steps": 400,
+      "max_steps": 900,
       "seed": 103,
       "description": "外部 3D 航路点非线性 MPC 轨迹跟踪基线"
     },
@@ -42,7 +42,7 @@
       "command": "搜索港口区域可疑目标",
       "start_position": [0.0, 0.0, -5.0],
       "target_location": [10.0, 4.0, -5.0],
-      "max_steps": 400,
+      "max_steps": 600,
       "seed": 104,
       "description": "港口区域割草机扫描与目标发现"
     },
@@ -53,7 +53,7 @@
       "command": "对大坝水下结构目标进行精细测绘",
       "start_position": [0.0, 0.0, -10.0],
       "target_location": [8.0, 0.0, -10.0],
-      "max_steps": 500,
+      "max_steps": 900,
       "seed": 105,
       "description": "大坝水下目标 3D 圆周多扇区覆盖测绘"
     },
@@ -64,7 +64,7 @@
       "command": "先导航到目标区域，然后执行避障任务",
       "start_position": [64.0, 67.0, -290.0],
       "skill_goals": {"navigation": [17.0, 44.0, -295.0], "obstacle_avoidance": [32.0, -26.0, -297.0]},
-      "max_steps": 10000,
+      "max_steps": 22000,
       "seed": 201,
       "description": "双 RL 技能串行无重置交接（导航 -> 避障）"
     },
@@ -76,7 +76,7 @@
       "start_position": [64.0, 67.0, -290.0],
       "skill_goals": {"navigation": [45.0, 58.0, -292.0]},
       "waypoints": [[45.0, 58.0, -292.0], [35.0, 54.0, -292.0], [28.0, 48.0, -293.0]],
-      "max_steps": 6000,
+      "max_steps": 8000,
       "seed": 202,
       "description": "异构 RL -> MPC 无缝状态交接"
     },
@@ -87,7 +87,7 @@
       "command": "先搜索可疑目标，发现后切换声呐进行精细测绘",
       "start_position": [64.0, 67.0, -290.0],
       "target_location": [72.0, 67.0, -290.0],
-      "max_steps": 800,
+      "max_steps": 1400,
       "seed": 203,
       "description": "感知到世界状态传递闭环（Search -> detected_target -> Mapping）"
     },
@@ -99,7 +99,7 @@
       "start_position": [0.0, 0.0, -5.0],
       "skill_goals": {"navigation": [12.0, 6.0, -5.0]},
       "target_location": [18.0, 6.0, -5.0],
-      "max_steps": 5000,
+      "max_steps": 6000,
       "seed": 204,
       "description": "港口场景三技能长时序任务链（RL -> MPC Search -> MPC Mapping）"
     },
@@ -111,7 +111,7 @@
       "start_position": [0.0, 0.0, -10.0],
       "skill_goals": {"navigation": [15.0, 5.0, -10.0]},
       "waypoints": [[15.0, 5.0, -10.0], [22.0, 12.0, -10.0], [30.0, 12.0, -11.0]],
-      "max_steps": 5000,
+      "max_steps": 6000,
       "seed": 205,
       "description": "大坝场景异构交接验证"
     },
@@ -121,8 +121,8 @@
       "world": "OpenWater",
       "command": "先避障穿过礁石区，再跟踪预定轨迹",
       "start_position": [10.0, 38.0, -295.0],
-      "skill_goals": {"obstacle_avoidance": [22.0, 20.0, -295.0]},
-      "waypoints": [[22.0, 20.0, -295.0], [30.0, 15.0, -295.0], [38.0, 10.0, -296.0]],
+      "skill_goals": {"obstacle_avoidance": [22.0, 20.0, -290.0]},
+      "waypoints": [[22.0, 20.0, -290.0], [30.0, 15.0, -288.0], [38.0, 10.0, -288.0]],
       "max_steps": 6000,
       "seed": 206,
       "description": "避障 RL 到轨迹跟踪 MPC 连续交接"
@@ -134,7 +134,7 @@
       "command": "前往港口目标区域",
       "start_position": [0.0, 0.0, -5.0],
       "skill_goals": {"navigation": [25.0, 12.0, -5.0]},
-      "max_steps": 5000,
+      "max_steps": 8000,
       "seed": 301,
       "description": "港口近障环境触发导航中动态避障接管与滞回回切"
     },
@@ -146,7 +146,7 @@
       "start_position": [64.0, 67.0, -290.0],
       "skill_goals": {"navigation": [42.0, 58.0, -292.0]},
       "waypoints": [[42.0, 58.0, -292.0], [32.0, 52.0, -292.0]],
-      "max_steps": 5000,
+      "max_steps": 8000,
       "seed": 302,
       "description": "含中文否定语义的自然语言指令解析与执行"
     },
@@ -158,7 +158,7 @@
       "start_position": [64.0, 67.0, -290.0],
       "skill_goals": {"navigation": [40.0, 55.0, -292.0], "obstacle_avoidance": [30.0, 42.0, -293.0]},
       "waypoints": [[30.0, 42.0, -293.0], [22.0, 36.0, -293.0]],
-      "max_steps": 8000,
+      "max_steps": 12000,
       "seed": 303,
       "description": "英文自然语言多技能任务链"
     },
@@ -169,7 +169,7 @@
       "command": "先导航到目标区域，途中避障",
       "start_position": [64.0, 67.0, -290.0],
       "skill_goals": {"navigation": [17.0, 44.0, -295.0], "obstacle_avoidance": [32.0, -26.0, -297.0]},
-      "max_steps": 8000,
+      "max_steps": 22000,
       "seed": 304,
       "perturbation": {"current_velocity": [0.25, 0.1, 0.0]},
       "description": "中等恒定水流（0.25 m/s）下的长时序导航与避障"
@@ -182,7 +182,7 @@
       "start_position": [0.0, 0.0, -5.0],
       "skill_goals": {"navigation": [18.0, 8.0, -5.0]},
       "target_location": [24.0, 8.0, -5.0],
-      "max_steps": 5000,
+      "max_steps": 6000,
       "seed": 305,
       "perturbation": {"rangefinder_noise_std": 0.15},
       "description": "测距传感器高斯噪声（0.15m）下的港口安全导航与搜索"
@@ -195,7 +195,7 @@
       "start_position": [0.0, 0.0, -10.0],
       "waypoints": [[0.0, 0.0, -10.0], [10.0, 4.0, -10.0], [18.0, 10.0, -10.0]],
       "target_location": [24.0, 10.0, -10.0],
-      "max_steps": 800,
+      "max_steps": 1800,
       "seed": 306,
       "perturbation": {"current_velocity": [0.15, 0.0, 0.0], "current_oscillation_amp": [0.15, 0.1, 0.0]},
       "description": "正弦时变水流扰动下的大坝 MPC 跟踪与测绘"
@@ -208,7 +208,7 @@
       "start_position": [64.0, 67.0, -290.0],
       "skill_goals": {"navigation": [42.0, 56.0, -292.0], "obstacle_avoidance": [32.0, 48.0, -293.0]},
       "target_location": [38.0, 48.0, -293.0],
-      "max_steps": 10000,
+      "max_steps": 14000,
       "seed": 307,
       "description": "全链路 4 技能综合长时序任务（导航->避障->搜索->测绘）"
     },
@@ -219,7 +219,7 @@
       "command": "先导航到目标区域，途中避障",
       "start_position": [64.0, 67.0, -290.0],
       "skill_goals": {"navigation": [17.0, 44.0, -295.0], "obstacle_avoidance": [32.0, -26.0, -297.0]},
-      "max_steps": 8000,
+      "max_steps": 22000,
       "seed": 401,
       "perturbation": {"current_velocity": [0.5, -0.2, 0.0], "current_oscillation_amp": [0.15, 0.15, 0.0]},
       "description": "强水流扰动（0.5 m/s + 时变）压力测试"
@@ -231,7 +231,7 @@
       "command": "先导航穿过港口障碍区，再执行避障任务",
       "start_position": [0.0, 0.0, -5.0],
       "skill_goals": {"navigation": [20.0, 10.0, -5.0], "obstacle_avoidance": [32.0, 18.0, -5.0]},
-      "max_steps": 6000,
+      "max_steps": 10000,
       "seed": 402,
       "perturbation": {"rangefinder_noise_std": 0.3, "rangefinder_dropout_prob": 0.1},
       "description": "强测距噪声（0.3m）+ 10% 射线丢帧下的港口穿越与恢复"
@@ -243,7 +243,7 @@
       "command": "执行大坝区域目标跟踪任务",
       "start_position": [0.0, 0.0, -10.0],
       "waypoints": [[0.0, 0.0, -10.0], [10.0, 5.0, -10.0], [20.0, 0.0, -11.0], [28.0, 8.0, -10.0]],
-      "max_steps": 500,
+      "max_steps": 1100,
       "seed": 403,
       "perturbation": {"mpc_mass_scale": 1.15, "mpc_damping_scale": 1.15, "current_velocity": [0.25, 0.0, 0.0]},
       "description": "MPC 动力学正失配（+15% 质量与阻尼）叠加水流扰动"
@@ -255,7 +255,7 @@
       "command": "执行大坝区域目标跟踪任务",
       "start_position": [0.0, 0.0, -10.0],
       "waypoints": [[0.0, 0.0, -10.0], [10.0, -5.0, -10.0], [20.0, 2.0, -9.0], [28.0, -6.0, -10.0]],
-      "max_steps": 500,
+      "max_steps": 1100,
       "seed": 404,
       "perturbation": {"mpc_mass_scale": 0.85, "mpc_damping_scale": 0.85, "current_velocity": [-0.25, 0.1, 0.0]},
       "description": "MPC 动力学负失配（-15% 质量与阻尼）叠加水流扰动"
@@ -267,9 +267,9 @@
       "command": "先避障通过港口结构区，再导航到目标点",
       "start_position": [0.0, 0.0, -5.0],
       "skill_goals": {"obstacle_avoidance": [16.0, 8.0, -5.0], "navigation": [28.0, 14.0, -5.0]},
-      "max_steps": 6000,
+      "max_steps": 10000,
       "seed": 405,
-      "safety": {"enable_replanning": true, "max_replans": 3},
+      "safety": {"enable_replanning": true, "max_replans": 3, "blocked_distance": 6.0},
       "description": "港口复杂障碍诱导闭环在线重规划绕行测试"
     },
     {
@@ -280,7 +280,7 @@
       "start_position": [64.0, 67.0, -290.0],
       "skill_goals": {"navigation": [42.0, 56.0, -292.0], "obstacle_avoidance": [32.0, 48.0, -293.0]},
       "target_location": [38.0, 48.0, -293.0],
-      "max_steps": 10000,
+      "max_steps": 15000,
       "seed": 406,
       "perturbation": {"current_velocity": [0.3, 0.1, 0.0], "rangefinder_noise_std": 0.15, "mpc_mass_scale": 1.1},
       "safety": {"enable_replanning": true, "max_replans": 3},

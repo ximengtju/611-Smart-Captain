@@ -12,6 +12,7 @@ from smart_captain.app.compat_runtime import _validate_executable_plan
 from smart_captain.app.mission_runner import MissionRequest, MissionRunner
 from smart_captain.llm.decomposer import StructuredTaskDecomposer
 from smart_captain.skills.registry import SKILL_REGISTRY
+from smart_captain.skills.target_tracking.config import MPC_CONFIG
 
 
 def test_skill_registry_has_expected_specs_without_heavy_imports():
@@ -19,7 +20,8 @@ def test_skill_registry_has_expected_specs_without_heavy_imports():
     for skill in ("navigation", "obstacle_avoidance", "target_tracking", "search", "mapping"):
         assert skill in SKILL_REGISTRY
         assert SKILL_REGISTRY[skill].name == skill
-    assert SKILL_REGISTRY["target_tracking"].observation_dim == 624
+    expected_mpc_dim = int(MPC_CONFIG["obs_space"]) * (int(MPC_CONFIG["horizon"]) + 2)
+    assert SKILL_REGISTRY["target_tracking"].observation_dim == expected_mpc_dim
 
 
 def test_heuristic_decomposer_preserves_command_order():

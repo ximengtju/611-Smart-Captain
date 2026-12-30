@@ -18,7 +18,9 @@ from __future__ import annotations
 
 import argparse
 import csv
+import gc
 import json
+import subprocess
 import sys
 import time
 from datetime import datetime
@@ -51,6 +53,57 @@ def _parse_csv_list(raw: str | None) -> list[str] | None:
     return [item.strip() for item in raw.split(",") if item.strip()]
 
 
+def _flush_artifacts(
+    out_dir: Path,
+    raw_runs: list[dict],
+    metric_records: list[EpisodeMetrics],
+) -> str:
+    (out_dir / "raw_results.json").write_text(
+        json.dumps(raw_runs, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+    if metric_records:
+        csv_path = out_dir / "episodes.csv"
+        fieldnames = list(metric_records[0].to_dict().keys())
+        with csv_path.open("w", encoding="utf-8", newline="") as fh:
+            writer = csv.DictWriter(fh, fieldnames=fieldnames)
+            writer.writeheader()
+            for rec in metric_records:
+                writer.writerow(rec.to_dict())
+
+    by_variant = aggregate_metrics(metric_records, group_by="variant")
+    by_level = aggregate_metrics(metric_records, group_by="level")
+    md_text = (
+        "# SmartCaptain Benchmark Summary\n\n"
+        "## By Variant\n\n"
+        + render_markdown_table(by_variant, group_label="Variant")
+        + "\n\n## By Level\n\n"
+        + render_markdown_table(by_level, group_label="Level")
+        + "\n"
+    )
+    (out_dir / "summary.md").write_text(md_text, encoding="utf-8")
+    (out_dir / "summary_table.tex").write_text(render_latex_table(by_variant), encoding="utf-8")
+    return md_text
+
+
+def _load_existing_runs(out_dir: Path) -> tuple[list[dict], list[EpisodeMetrics], set[tuple[str, str, int]]]:
+    raw_path = out_dir / "raw_results.json"
+    if not raw_path.exists():
+        return [], [], set()
+    existing = json.loads(raw_path.read_text(encoding="utf-8"))
+    raw_runs: list[dict] = []
+    metric_records: list[EpisodeMetrics] = []
+    done_keys: set[tuple[str, str, int]] = set()
+    for item in existing:
+        m = item.get("metrics") or {}
+        rec = EpisodeMetrics(**m)
+        raw_runs.append(item)
+        metric_records.append(rec)
+        done_keys.add((rec.variant, rec.mission_id, int(rec.seed)))
+    return raw_runs, metric_records, done_keys
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Run Smart Captain benchmark suite and export paper tables.")
     parser.add_argument("--suite", default=str(DEFAULT_SUITE_PATH), help="Path to benchmark suite JSON.")
@@ -70,6 +123,7 @@ def main(argv: list[str] | None = None) -> None:
     )
     parser.add_argument("--headless", action="store_true", help="Run HoloOcean without viewport.")
     parser.add_argument("--output-dir", default=None, help="Output directory for JSON/CSV/MD/LaTeX artifacts.")
+    parser.add_argument("--resume", action="store_true", help="Resume from existing raw_results.json in output-dir.")
     parser.add_argument("--dry-run", action="store_true", help="Print planned runs without executing simulator.")
     args = parser.parse_args(argv)
 
@@ -129,13 +183,27 @@ def main(argv: list[str] | None = None) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     runner = MissionRunner()
-    raw_runs: list[dict] = []
-    metric_records: list[EpisodeMetrics] = []
+    if args.resume:
+        raw_runs, metric_records, done_keys = _load_existing_runs(out_dir)
+        if done_keys:
+            print(f"[resume] Loaded {len(done_keys)} completed runs from {out_dir}", flush=True)
+    else:
+        raw_runs, metric_records, done_keys = [], [], set()
 
     for idx, (variant, cfg) in enumerate(run_plan, start=1):
+        run_key = (variant, cfg.mission_id, int(cfg.seed))
+        if run_key in done_keys:
+            print(
+                f"[{idx}/{len(run_plan)}] SKIP (resumed) variant={variant} "
+                f"mission={cfg.mission_id} seed={cfg.seed}",
+                flush=True,
+            )
+            continue
+
         print(
             f"[{idx}/{len(run_plan)}] variant={variant} mission={cfg.mission_id} "
-            f"world={cfg.world} seed={cfg.seed} max_steps={cfg.max_steps}"
+            f"world={cfg.world} seed={cfg.seed} max_steps={cfg.max_steps}",
+            flush=True,
         )
         t0 = time.perf_counter()
         req = MissionRequest(
@@ -146,8 +214,29 @@ def main(argv: list[str] | None = None) -> None:
             show_viewport=not args.headless,
             mission_config=cfg,
         )
-        summary = runner.execute(req)
+        summary = None
+        last_exc: Exception | None = None
+        for attempt in range(1, 4):
+            try:
+                summary = runner.execute(req)
+                break
+            except Exception as exc:
+                last_exc = exc
+                print(
+                    f"  [warn] simulator launch/runtime error on attempt {attempt}/3 ({exc!r}); "
+                    "cleaning up and retrying...",
+                    flush=True,
+                )
+                if sys.platform != "win32":
+                    subprocess.run(["pkill", "-9", "-f", "Holodeck"], check=False)
+                gc.collect()
+                time.sleep(4.0)
+        if summary is None:
+            assert last_exc is not None
+            raise last_exc
         elapsed = time.perf_counter() - t0
+        gc.collect()
+        time.sleep(1.5)
 
         metrics = compute_episode_metrics(
             summary=summary,
@@ -162,39 +251,28 @@ def main(argv: list[str] | None = None) -> None:
             "metrics": metrics.to_dict(),
             "summary": summary,
         })
+        done_keys.add(run_key)
+        _flush_artifacts(out_dir, raw_runs, metric_records)
+        err_str = (
+            f"{metrics.mean_tracking_error_m:.3f}m"
+            if metrics.mean_tracking_error_m is not None
+            else "n/a"
+        )
+        cov_str = (
+            f"{metrics.final_coverage_ratio * 100:.1f}%"
+            if metrics.final_coverage_ratio is not None
+            else "n/a"
+        )
+        print(
+            f"  -> sr={int(metrics.task_success)} scr={metrics.subtask_completion_rate * 100:.1f}% "
+            f"steps={metrics.step_count} switches={metrics.switch_count} replans={metrics.replan_count} "
+            f"coll_steps={metrics.collision_steps} track_err={err_str} cov={cov_str} wall={elapsed:.1f}s",
+            flush=True,
+        )
 
-    # 1) 写原始 JSON
-    (out_dir / "raw_results.json").write_text(
-        json.dumps(raw_runs, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
-
-    # 2) 写逐回合 CSV
-    if metric_records:
-        csv_path = out_dir / "episodes.csv"
-        fieldnames = list(metric_records[0].to_dict().keys())
-        with csv_path.open("w", encoding="utf-8", newline="") as fh:
-            writer = csv.DictWriter(fh, fieldnames=fieldnames)
-            writer.writeheader()
-            for rec in metric_records:
-                writer.writerow(rec.to_dict())
-
-    # 3) 写 Markdown 与 LaTeX 论文汇总表
-    by_variant = aggregate_metrics(metric_records, group_by="variant")
-    by_level = aggregate_metrics(metric_records, group_by="level")
-    md_text = (
-        "# SmartCaptain Benchmark Summary\n\n"
-        "## By Variant\n\n"
-        + render_markdown_table(by_variant, group_label="Variant")
-        + "\n\n## By Level\n\n"
-        + render_markdown_table(by_level, group_label="Level")
-        + "\n"
-    )
-    (out_dir / "summary.md").write_text(md_text, encoding="utf-8")
-    (out_dir / "summary_table.tex").write_text(render_latex_table(by_variant), encoding="utf-8")
-
-    print(f"Benchmark complete. Artifacts written to: {out_dir}")
-    print(md_text)
+    md_text = _flush_artifacts(out_dir, raw_runs, metric_records)
+    print(f"Benchmark complete. Artifacts written to: {out_dir}", flush=True)
+    print(md_text, flush=True)
 
 
 if __name__ == "__main__":

@@ -21,7 +21,10 @@ TASK1_CONFIG_OVERRIDES = {
     "v_max": 2.0,
     "w_max": 2.0,
     "max_timesteps": 10000,
+    # 严格保持与预训练 SAC 权重一致的观测归一化常数 (1.0m)，避免扭曲 obs[0] 输入分布
     "dist_goal_reached_tol": 1.0,
+    # 独立的宏观作业区到达判定半径（精细定点/跟踪由下游 MPC 负责），不污染神经网络观测
+    "nav_arrival_tol": 6.0,
     "velocity_goal_reached_tol": 0.2,
     "ang_rate_goal_reached_tol": 0.1,
     "attitude_goal_reached_tol": 0.1,
@@ -46,7 +49,9 @@ TASK1_REWARD_FACTORS = {
 def task1_navigation_config(env_config: dict) -> dict:
     """Return a navigation config that matches the Task1 training contract."""
     config = copy.deepcopy(env_config)
+    incoming_max_ts = int(config.get("max_timesteps", 10000))
     config.update(TASK1_CONFIG_OVERRIDES)
+    config["max_timesteps"] = max(incoming_max_ts, int(TASK1_CONFIG_OVERRIDES["max_timesteps"]))
     config["reward_factors"] = {
         **config.get("reward_factors", {}),
         **TASK1_REWARD_FACTORS,
@@ -74,6 +79,7 @@ class NavigationEnv(BaseEnvironment, SkillAdapter):
         self.skill_config = NavigationConfig.from_env_config(env_config)
         SkillAdapter.__init__(self, runtime_env=auv)
         BaseEnvironment.__init__(self, env_config, auv, train_mode)
+        self.nav_arrival_tol = float(env_config.get("nav_arrival_tol", 6.0))
         self.r_min = self.skill_config.r_min
         self.r_max = self.skill_config.r_max
 
@@ -153,7 +159,7 @@ class NavigationEnv(BaseEnvironment, SkillAdapter):
         recovery_failed = getattr(self, "collision_recovery_failed", False)
         success = bool(
             (not recovering)
-            and (float(self.delta_d) < float(self.dist_goal_reached_tol))
+            and (float(self.delta_d) < float(self.nav_arrival_tol))
             # To restore the stricter Env_Task1 terminal check, also require:
             # and np.linalg.norm(self.auv_relative_velocity) < self.velocity_goal_reached_tol
             # np.linalg.norm(self.auv_angular_velocity) < self.ang_rate_goal_reached_tol

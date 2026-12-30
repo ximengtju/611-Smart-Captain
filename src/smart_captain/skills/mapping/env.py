@@ -80,9 +80,28 @@ class MappingEnv(TargetTrackingEnv):
         actual_radius = float(np.linalg.norm(rel))
         self.orbit_radius_error = abs(actual_radius - target_radius)
 
+    def _on_control_substep(self) -> bool:
+        self._update_sector_coverage()
+        if self.coverage_ratio >= self.mapping_config.required_coverage and not self.collision_recovery_active:
+            self.goal_reached = True
+            self.episode_state.goal_reached = True
+            self.terminated = True
+            self.done = True
+            return True
+        return False
+
     def step(self, action):
         obs, reward, terminated, truncated, info = super().step(action)
         self._update_sector_coverage()
+
+        # 闭合圆周轨道若已完成一整圈但覆盖率尚未达标，自动循环续飞直至覆盖完成
+        if (
+            self._arc_cache is not None
+            and self.coverage_ratio < self.mapping_config.required_coverage
+            and self._ref_arc >= self._arc_cache["total_arc"] - 0.5
+        ):
+            self._ref_arc = 0.0
+            self._ref_step = 0
 
         if self.coverage_ratio >= self.mapping_config.required_coverage and not self.collision_recovery_active:
             self.goal_reached = True

@@ -11,7 +11,8 @@ MPC_CONFIG = {
     "g": 9.81,
     "rho": 1000.0,
     "V": 0.03554577,
-    "dot_t": 0.005,
+    "dot_t": 0.04,
+    "control_substeps": 8,
 
     "r_G": np.array([-0.059, 0.0046, -0.0282]),
     "r_B": np.array([-0.0596, 0.0029, -0.0185]),
@@ -29,12 +30,12 @@ MPC_CONFIG = {
             [-0.2064, -0.1823, -0.0021],
             [-0.2064,  0.1823, -0.0021]
         ]),
-    "horizon": 50,
-    "v_cruise": 0.5,
-    "Q": np.diag([50.0, 50.0, 50.0,   # x,y,z
-                    1.0, 1.0, 1.0,     # phi,theta,psi
-                    5.0, 5.0, 5.0,     # u,v,w
-                    0.0, 0.0, 0.0]),
+    "horizon": 15,
+    "v_cruise": 1.2,
+    "Q": np.diag([120.0, 120.0, 120.0,  # x,y,z
+                    2.0, 2.0, 2.0,       # phi,theta,psi
+                    10.0, 10.0, 10.0,    # u,v,w
+                    0.5, 0.5, 0.5]),
     "R": np.diag([0.001] * 4),
     "Rd": np.diag([0.001] * 4),
     # 控制限幅与 HoveringActionMapper (CANONICAL_ACTION_LOW/HIGH) 保持物理一致，避免仿真端硬截断

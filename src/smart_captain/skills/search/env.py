@@ -96,12 +96,10 @@ class SearchEnv(TargetTrackingEnv):
         detected = dist_to_target <= self.search_config.detection_radius or sonar_hit
         return detected, dist_to_target
 
-    def step(self, action):
-        obs, reward, terminated, truncated, info = super().step(action)
-        detected, dist_to_target = self._check_target_detection()
+    def _on_control_substep(self) -> bool:
+        detected, _ = self._check_target_detection()
         if detected and not self.target_detected:
             self.target_detected = True
-            # 模拟带轻微测距误差的目标坐标估计
             est_noise = (
                 self._pert_rng.normal(0.0, max(self.rangefinder_noise_std, 0.05), size=3).astype(np.float32)
                 if hasattr(self, "_pert_rng")
@@ -112,6 +110,13 @@ class SearchEnv(TargetTrackingEnv):
             self.episode_state.goal_reached = True
             self.terminated = True
             self.done = True
+            return True
+        return False
+
+    def step(self, action):
+        obs, reward, terminated, truncated, info = super().step(action)
+        _, dist_to_target = self._check_target_detection()
+        if self.target_detected:
             terminated = True
 
         info["target_detected"] = self.target_detected

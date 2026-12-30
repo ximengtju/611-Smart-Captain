@@ -148,7 +148,7 @@ def _build_fixed_start_env_config(config: LegacyRuntimeConfig | None = None) -> 
     """根据 `MissionScenarioConfig` 或默认 `mission_positions.py` 构造仿真环境配置。"""
     mission_cfg = config.mission_config if config is not None else None
     if mission_cfg is not None:
-        return build_env_config_for_scenario(
+        env_config = build_env_config_for_scenario(
             world=mission_cfg.world,
             start_position=mission_cfg.start_position,
             start_rotation=mission_cfg.start_rotation,
@@ -158,9 +158,21 @@ def _build_fixed_start_env_config(config: LegacyRuntimeConfig | None = None) -> 
             seed=mission_cfg.seed,
             base_config=DEFAULT_ENV_CONFIG,
         )
-    env_config = copy.deepcopy(DEFAULT_ENV_CONFIG)
-    env_config["auv_config"]["agents"][0]["location"] = NAV_START
-    env_config["auv_config"]["agents"][0]["rotation"] = NAV_ROTATION
+    else:
+        env_config = copy.deepcopy(DEFAULT_ENV_CONFIG)
+        env_config["auv_config"]["agents"][0]["location"] = NAV_START
+        env_config["auv_config"]["agents"][0]["rotation"] = NAV_ROTATION
+
+    effective_max_steps = (
+        config.max_steps
+        if (config is not None and config.max_steps is not None)
+        else (mission_cfg.max_steps if mission_cfg is not None else None)
+    )
+    if effective_max_steps is not None:
+        env_config["max_timesteps"] = max(
+            int(env_config.get("max_timesteps", 20000)),
+            int(effective_max_steps) * 12,
+        )
     return env_config
 
 

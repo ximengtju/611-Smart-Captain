@@ -16,8 +16,10 @@ def test_target_tracking_external_waypoints_and_duplicate_filtering():
     pytest.importorskip("scipy")
     pytest.importorskip("skimage")
 
+    from smart_captain.skills.target_tracking.config import MPC_CONFIG
     from smart_captain.skills.target_tracking.env import TargetTrackingEnv
 
+    expected_dim = int(MPC_CONFIG["obs_space"]) * (int(MPC_CONFIG["horizon"]) + 2)
     env = TargetTrackingEnv(auv=object(), train_mode=False)
     env.auv_position = np.array([0.0, 0.0, -10.0], dtype=np.float32)
     env.set_waypoints([
@@ -27,7 +29,7 @@ def test_target_tracking_external_waypoints_and_duplicate_filtering():
         [15.0, 10.0, -10.0],
     ])
     obs = env.build_tracking_observation()
-    assert obs.shape == (624,)
+    assert obs.shape == (expected_dim,)
     assert np.all(np.isfinite(obs))
     assert env.trajectory_mode == "waypoints"
 
@@ -62,10 +64,13 @@ def test_search_env_lawnmower_detection_and_evaluator_world_state_handoff():
             del cmd
             return self._obs()
 
+    from smart_captain.skills.target_tracking.config import MPC_CONFIG
+
+    expected_dim = int(MPC_CONFIG["obs_space"]) * (int(MPC_CONFIG["horizon"]) + 2)
     env = SearchEnv(auv=_MockAUV([5.0, 2.0, -10.0]), train_mode=False)
     env.set_target_location([7.0, 2.0, -10.0])  # 距离 2m < detection_radius (10m)
     obs, _ = env.reset()
-    assert obs.shape == (624,)
+    assert obs.shape == (expected_dim,)
 
     _, _, terminated, _, info = env.step(np.zeros(4, dtype=np.float32))
     assert terminated is True
@@ -122,6 +127,9 @@ def test_mapping_env_sector_coverage_completion():
             self.idx += 1
             return self._obs()
 
+    from smart_captain.skills.target_tracking.config import MPC_CONFIG
+
+    expected_dim = int(MPC_CONFIG["obs_space"]) * (int(MPC_CONFIG["horizon"]) + 2)
     auv = _OrbitMockAUV(center=[10.0, 0.0, -10.0], radius=8.0)
     env = MappingEnv(
         auv=auv,
@@ -130,7 +138,7 @@ def test_mapping_env_sector_coverage_completion():
     )
     env.set_target_center([10.0, 0.0, -10.0])
     obs, _ = env.reset()
-    assert obs.shape == (624,)
+    assert obs.shape == (expected_dim,)
 
     reached = False
     last_info = {}

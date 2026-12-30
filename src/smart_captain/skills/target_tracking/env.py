@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import gymnasium as gym
 import numpy as np
-from scipy.interpolate import CubicSpline, interp1d
+from scipy.interpolate import PchipInterpolator, interp1d
 
 from smart_captain.simulation.compat import BASE_CONFIG, BaseEnvironment
 from smart_captain.skills.base import SkillAdapter
@@ -34,10 +34,11 @@ class TargetTrackingEnv(BaseEnvironment, SkillAdapter):
         self.N = mpc_config["horizon"]
         self.dt = mpc_config["dot_t"]
         self.v_cruise = mpc_config["v_cruise"]
+        self.control_substeps = max(1, int(mpc_config.get("control_substeps", 1)))
 
         self._ref_arc = 0.0
         self._ref_step = 0
-        self._lookahead = 0.2
+        self._lookahead = max(0.2, 0.35 * float(self.v_cruise))
         self._arc_cache = None
         self._path_cache = {}
         self.path_steps = None
@@ -235,9 +236,10 @@ class TargetTrackingEnv(BaseEnvironment, SkillAdapter):
         total_len = float(cum_len[-1])
         s_param = cum_len / max(total_len, 1e-6)
 
-        cs_x = CubicSpline(s_param, steps_clean[:, 0], bc_type="clamped")
-        cs_y = CubicSpline(s_param, steps_clean[:, 1], bc_type="clamped")
-        cs_z = CubicSpline(s_param, steps_clean[:, 2], bc_type="clamped")
+        # 采用保形单调三次 Hermite 插值 (PCHIP)，避免 CubicSpline 在折角与端点处产生 Runge 过冲
+        cs_x = PchipInterpolator(s_param, steps_clean[:, 0])
+        cs_y = PchipInterpolator(s_param, steps_clean[:, 1])
+        cs_z = PchipInterpolator(s_param, steps_clean[:, 2])
 
         def p(s):
             s_arr = np.atleast_1d(s)
@@ -378,7 +380,8 @@ class TargetTrackingEnv(BaseEnvironment, SkillAdapter):
         ref = np.zeros((self.N+1, 12))
         for k in range(self.N+1):
             arc = arc_start + self.v_cruise * (k * self.dt)
-            if arc >= total_arc:
+            at_terminal = arc >= total_arc
+            if at_terminal:
                 s = 1.0
             else:
                 s = float(s_from_arc(arc))
@@ -392,7 +395,8 @@ class TargetTrackingEnv(BaseEnvironment, SkillAdapter):
             theta = np.arctan2(tangent[2], np.sqrt(tangent[0]**2 + tangent[1]**2))
             phi = 0.0
 
-            v_inertial = self.v_cruise * tangent
+            # 到达轨迹终点后将参考速度置零（悬停收敛），避免终点过冲震荡
+            v_inertial = np.zeros(3) if at_terminal else (self.v_cruise * tangent)
             c_phi, s_phi = np.cos(phi), np.sin(phi)
             c_theta, s_theta = np.cos(theta), np.sin(theta)
             c_psi, s_psi = np.cos(psi), np.sin(psi)
@@ -549,22 +553,40 @@ class TargetTrackingEnv(BaseEnvironment, SkillAdapter):
             return True, cond_idx
         return done, cond_idx
 
-    def step(self, action):
-        _, reward, terminated, truncated, _ = super().step(action)
+    def _on_control_substep(self) -> bool:
+        """子类（如 Search/Mapping）可覆写的每物理 tick 钩子；返回 True 时立即结束当前控制步。"""
+        return False
 
+    def step(self, action):
+        substeps = self.control_substeps if getattr(self, "AUV", None) is not None else 1
+        total_reward = 0.0
+        total_energy = 0.0
+        terminated = False
+        truncated = False
+        for _ in range(substeps):
+            _, step_reward, terminated, truncated, _ = super().step(action)
+            total_reward += float(step_reward)
+            total_energy += float(self.info.get("control_energy_step", 0.0))
+            if self._on_control_substep():
+                terminated = True
+                break
+            if terminated or truncated or self.collision_recovery_active:
+                break
+
+        self.info["control_energy_step"] = total_energy
         obs = self.build_tracking_observation().astype(np.float32)
         if hasattr(self, "ref") and self.ref is not None:
             tracking_pos_error = float(np.linalg.norm(self.auv_position - self.ref[0, 0:3]))
             self.info["tracking_position_error"] = tracking_pos_error
-        return obs, reward, terminated, truncated, self.info
+        return obs, total_reward, terminated, truncated, self.info
 
     def get_done(self):
-        # 当参考进度到达终点且 AUV 也接近终点时判定结束
+        # 当参考进度到达终点且 AUV 进入终点收敛球内即判定轨迹跟踪完成
         if self._arc_cache is None or getattr(self, "goal_pos", None) is None:
             return False
-        if self._ref_arc >= self._arc_cache["total_arc"] - 0.1:
+        if self._ref_arc >= self._arc_cache["total_arc"] - 0.25:
             dist_to_goal = np.linalg.norm(self.auv_position - self.goal_pos)
-            if dist_to_goal < 1.0 and np.linalg.norm(self.auv_relative_velocity) < 0.2:
+            if dist_to_goal < 1.5:
                 return True
         return False
 

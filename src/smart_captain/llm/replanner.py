@@ -55,7 +55,7 @@ class ClosedLoopReplanner:
     api_key: str | None = field(default_factory=lambda: os.getenv("SMART_CAPTAIN_LLM_API_KEY"))
     api_model: str = field(default_factory=lambda: os.getenv("SMART_CAPTAIN_LLM_MODEL", "deepseek-chat"))
     max_waypoint_jump_m: float = 80.0
-    min_safe_depth_z: float = -2.0
+    min_safe_depth_z: float = -3.5
     bypass_lateral_offset_m: float = 12.0
     bypass_vertical_offset_m: float = 4.0
 
@@ -320,17 +320,20 @@ class ClosedLoopReplanner:
                 "scenario": failed_subtask.scenario or "open_water",
                 "sensor_mode": "radar",
                 "params": bypass_params,
-                "constraints": {"avoid_obstacles": True},
+                # 脱困绕行阶段将阻塞与完成余量放宽至局部脱困阈值，避免在绕行点因港口窄壁面反复卡滞
+                "constraints": {"avoid_obstacles": True, "blocked_distance": 1.0, "safe_distance": 1.5},
                 "success_condition": "path_clear",
                 "description": f"Bypass maneuver #{replan_index} after {replan_reason}",
             }
         )
 
-        # 2) 重新尝试原失败子任务（保留原目标点）
+        # 2) 重新尝试原失败子任务（保留原目标点，绕行后采用 1.0m 安全间隙底线续跑）
         retry_params = dict(failed_subtask.params)
         retry_params["replan_attempt"] = replan_index
         if current_goal is not None:
             retry_params["goal_override"] = [float(v) for v in current_goal]
+        retry_constraints = dict(failed_subtask.constraints)
+        retry_constraints.setdefault("blocked_distance", 1.0)
         generated.append(
             {
                 "id": f"replan_{replan_index}_resume_{failed_subtask.skill}",
@@ -338,7 +341,7 @@ class ClosedLoopReplanner:
                 "scenario": failed_subtask.scenario,
                 "sensor_mode": failed_subtask.sensor_mode,
                 "params": retry_params,
-                "constraints": dict(failed_subtask.constraints),
+                "constraints": retry_constraints,
                 "success_condition": failed_subtask.success_condition,
                 "description": f"Resume {failed_subtask.skill} after bypass #{replan_index}",
             }
