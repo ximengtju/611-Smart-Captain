@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -57,6 +58,10 @@ def test_ablation_variants_and_metric_exporters():
             assert v_cfg.safety.enable_hysteresis_resume is False
         elif variant == "no_recovery":
             assert v_cfg.safety.enable_collision_recovery is False
+        elif variant == "pure_rl":
+            assert v_cfg.safety.controller_override == "pure_rl"
+        elif variant == "pure_mpc":
+            assert v_cfg.safety.controller_override == "pure_mpc"
 
         fake_summary = {
             "skills": ["navigation"],
@@ -93,3 +98,29 @@ def test_ablation_variants_and_metric_exporters():
     tex = render_latex_table(agg)
     assert r"\begin{table}" in tex
     assert r"no\_replan" in tex
+    assert r"pure\_rl" in tex
+    assert r"pure\_mpc" in tex
+
+
+def test_llm_commands_v1_suite_valid():
+    """验证 Exp 3 的 36 条双语自然语言指令集结构完整且全部使用已注册技能。"""
+    from smart_captain.llm.replanner import EXECUTABLE_SKILLS
+
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "src"
+        / "smart_captain"
+        / "configs"
+        / "benchmarks"
+        / "llm_commands_v1.json"
+    )
+    data = json.loads(path.read_text(encoding="utf-8"))
+    cases = data["cases"]
+    assert len(cases) == 36
+    assert len({c["id"] for c in cases}) == 36
+    assert {"single_zh", "single_en", "multi_order", "negation", "colloquial"} == {
+        c["category"] for c in cases
+    }
+    for c in cases:
+        assert c["expected_skills"]
+        assert all(sk in EXECUTABLE_SKILLS for sk in c["expected_skills"])

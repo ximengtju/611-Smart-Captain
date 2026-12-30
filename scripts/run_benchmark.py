@@ -124,8 +124,61 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--headless", action="store_true", help="Run HoloOcean without viewport.")
     parser.add_argument("--output-dir", default=None, help="Output directory for JSON/CSV/MD/LaTeX artifacts.")
     parser.add_argument("--resume", action="store_true", help="Resume from existing raw_results.json in output-dir.")
+    parser.add_argument(
+        "--in-process",
+        action="store_true",
+        help="Run all episodes in one Python process (default isolates each episode in a clean subprocess to prevent HoloOcean fd leaks).",
+    )
+    parser.add_argument(
+        "--single-episode-json",
+        default=None,
+        help=argparse.SUPPRESS,
+    )
+    parser.add_argument(
+        "--single-episode-out",
+        default=None,
+        help=argparse.SUPPRESS,
+    )
     parser.add_argument("--dry-run", action="store_true", help="Print planned runs without executing simulator.")
     args = parser.parse_args(argv)
+
+    # 内部单回合子进程执行模式：跑完立即退出并由操作系统 100% 释放 HoloOcean 句柄/共享内存
+    if args.single_episode_json and args.single_episode_out:
+        from smart_captain.configs.mission_schema import MissionScenarioConfig
+
+        payload = json.loads(Path(args.single_episode_json).read_text(encoding="utf-8"))
+        cfg = MissionScenarioConfig.from_dict(payload["mission_config"])
+        variant = str(payload["variant"])
+        headless = bool(payload.get("headless", True))
+        runner = MissionRunner()
+        t0 = time.perf_counter()
+        req = MissionRequest(
+            mission_id=cfg.mission_id,
+            command=cfg.command,
+            world_state={"source": "run_benchmark", "mission": cfg.to_mission_world_state()},
+            max_steps=cfg.max_steps,
+            show_viewport=not headless,
+            mission_config=cfg,
+        )
+        summary = runner.execute(req)
+        elapsed = time.perf_counter() - t0
+        metrics = compute_episode_metrics(
+            summary=summary,
+            mission_cfg=cfg,
+            variant=variant,
+            wall_time_sec=elapsed,
+        )
+        result_record = {
+            "variant": variant,
+            "mission_config": cfg.to_dict(),
+            "metrics": metrics.to_dict(),
+            "summary": summary,
+        }
+        Path(args.single_episode_out).write_text(
+            json.dumps(result_record, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        return
 
     tasks = load_mission_suite(args.suite)
     level_filter = set(_parse_csv_list(args.levels) or [])
@@ -206,19 +259,64 @@ def main(argv: list[str] | None = None) -> None:
             flush=True,
         )
         t0 = time.perf_counter()
-        req = MissionRequest(
-            mission_id=cfg.mission_id,
-            command=cfg.command,
-            world_state={"source": "run_benchmark", "mission": cfg.to_mission_world_state()},
-            max_steps=cfg.max_steps,
-            show_viewport=not args.headless,
-            mission_config=cfg,
-        )
-        summary = None
+        result_record: dict | None = None
         last_exc: Exception | None = None
         for attempt in range(1, 4):
             try:
-                summary = runner.execute(req)
+                if args.in_process:
+                    req = MissionRequest(
+                        mission_id=cfg.mission_id,
+                        command=cfg.command,
+                        world_state={"source": "run_benchmark", "mission": cfg.to_mission_world_state()},
+                        max_steps=cfg.max_steps,
+                        show_viewport=not args.headless,
+                        mission_config=cfg,
+                    )
+                    summary = runner.execute(req)
+                    elapsed = time.perf_counter() - t0
+                    metrics = compute_episode_metrics(
+                        summary=summary,
+                        mission_cfg=cfg,
+                        variant=variant,
+                        wall_time_sec=elapsed,
+                    )
+                    result_record = {
+                        "variant": variant,
+                        "mission_config": cfg.to_dict(),
+                        "metrics": metrics.to_dict(),
+                        "summary": summary,
+                    }
+                else:
+                    # 默认独立子进程隔离执行：每回合结束由 OS 完整回收 HoloOcean /dev/shm 与文件描述符
+                    ep_in = out_dir / ".tmp_episode_in.json"
+                    ep_out = out_dir / ".tmp_episode_out.json"
+                    ep_in.write_text(
+                        json.dumps(
+                            {
+                                "variant": variant,
+                                "mission_config": cfg.to_dict(),
+                                "headless": bool(args.headless),
+                            },
+                            ensure_ascii=False,
+                        ),
+                        encoding="utf-8",
+                    )
+                    if ep_out.exists():
+                        ep_out.unlink()
+                    cmd = [
+                        sys.executable,
+                        "-u",
+                        str(Path(__file__).resolve()),
+                        "--single-episode-json",
+                        str(ep_in),
+                        "--single-episode-out",
+                        str(ep_out),
+                    ]
+                    proc = subprocess.run(cmd, check=False)
+                    if proc.returncode != 0 or not ep_out.exists():
+                        raise RuntimeError(f"Episode subprocess failed with returncode={proc.returncode}")
+                    result_record = json.loads(ep_out.read_text(encoding="utf-8"))
+                    elapsed = float(result_record["metrics"]["wall_time_sec"])
                 break
             except Exception as exc:
                 last_exc = exc
@@ -230,27 +328,16 @@ def main(argv: list[str] | None = None) -> None:
                 if sys.platform != "win32":
                     subprocess.run(["pkill", "-9", "-f", "Holodeck"], check=False)
                 gc.collect()
-                time.sleep(4.0)
-        if summary is None:
+                time.sleep(3.0)
+        if result_record is None:
             assert last_exc is not None
             raise last_exc
-        elapsed = time.perf_counter() - t0
         gc.collect()
-        time.sleep(1.5)
+        time.sleep(1.0)
 
-        metrics = compute_episode_metrics(
-            summary=summary,
-            mission_cfg=cfg,
-            variant=variant,
-            wall_time_sec=elapsed,
-        )
+        metrics = EpisodeMetrics(**result_record["metrics"])
         metric_records.append(metrics)
-        raw_runs.append({
-            "variant": variant,
-            "mission_config": cfg.to_dict(),
-            "metrics": metrics.to_dict(),
-            "summary": summary,
-        })
+        raw_runs.append(result_record)
         done_keys.add(run_key)
         _flush_artifacts(out_dir, raw_runs, metric_records)
         err_str = (

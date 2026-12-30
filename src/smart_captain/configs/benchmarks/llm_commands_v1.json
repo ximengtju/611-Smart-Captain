@@ -1,0 +1,45 @@
+{
+  "suite_name": "SmartCaptain-LLM-Commands-v1",
+  "description": "36 条中英双语水下 AUV 自然语言指令分解基准集（覆盖单技能、多技能有序组合、中文/英文否定语义、口语隐式意图与复杂长任务链）。",
+  "cases": [
+    {"id": "S01", "category": "single_zh", "command": "请导航前往目标作业区", "expected_skills": ["navigation"]},
+    {"id": "S02", "category": "single_zh", "command": "执行水下避障任务", "expected_skills": ["obstacle_avoidance"]},
+    {"id": "S03", "category": "single_zh", "command": "对预定水下航路点进行轨迹跟踪", "expected_skills": ["target_tracking"]},
+    {"id": "S04", "category": "single_zh", "command": "搜索该海域内的可疑目标", "expected_skills": ["search"]},
+    {"id": "S05", "category": "single_zh", "command": "对水下大坝结构开展声呐精细测绘", "expected_skills": ["mapping"]},
+    {"id": "S06", "category": "single_en", "command": "Navigate to the offshore inspection zone.", "expected_skills": ["navigation"]},
+    {"id": "S07", "category": "single_en", "command": "Perform obstacle avoidance through the reef.", "expected_skills": ["obstacle_avoidance"]},
+    {"id": "S08", "category": "single_en", "command": "Track the target along the planned 3D waypoints.", "expected_skills": ["target_tracking"]},
+    {"id": "S09", "category": "single_en", "command": "Search the harbor seabed for suspicious objects.", "expected_skills": ["search"]},
+    {"id": "S10", "category": "single_en", "command": "Map the underwater dam wall with imaging sonar.", "expected_skills": ["mapping"]},
+
+    {"id": "M01", "category": "multi_order", "command": "先导航到目标区域，然后执行避障任务", "expected_skills": ["navigation", "obstacle_avoidance"]},
+    {"id": "M02", "category": "multi_order", "command": "先避障穿过礁石区，再导航到目标点", "expected_skills": ["obstacle_avoidance", "navigation"]},
+    {"id": "M03", "category": "multi_order", "command": "先导航至大坝前缘，随后开始目标跟踪", "expected_skills": ["navigation", "target_tracking"]},
+    {"id": "M04", "category": "multi_order", "command": "先搜索可疑目标，发现后进行精细测绘", "expected_skills": ["search", "mapping"]},
+    {"id": "M05", "category": "multi_order", "command": "先避障离开港口柱群，再执行轨迹跟踪", "expected_skills": ["obstacle_avoidance", "target_tracking"]},
+    {"id": "M06", "category": "multi_order", "command": "先导航到港口作业区，搜索可疑目标，最后精细测绘", "expected_skills": ["navigation", "search", "mapping"]},
+    {"id": "M07", "category": "multi_order", "command": "请控制水下机器人先导航到目标区域，途中避障，然后搜索可疑目标，最后精细测绘", "expected_skills": ["navigation", "obstacle_avoidance", "search", "mapping"]},
+    {"id": "M08", "category": "multi_order", "command": "Navigate to the target zone, avoid obstacles, and then track the trajectory.", "expected_skills": ["navigation", "obstacle_avoidance", "target_tracking"]},
+    {"id": "M09", "category": "multi_order", "command": "First search for the anomaly, then orbit and map the structure.", "expected_skills": ["search", "mapping"]},
+    {"id": "M10", "category": "multi_order", "command": "Avoid the pier pillars first, then search the seabed and map any detected target.", "expected_skills": ["obstacle_avoidance", "search", "mapping"]},
+
+    {"id": "N01", "category": "negation", "command": "先导航到目标点，不要避障，随后跟踪目标", "expected_skills": ["navigation", "target_tracking"]},
+    {"id": "N02", "category": "negation", "command": "搜索港口区域可疑目标，无需测绘，直接结束", "expected_skills": ["search"]},
+    {"id": "N03", "category": "negation", "command": "前往目标作业区，不要搜索也不要测绘，只做路径跟踪", "expected_skills": ["navigation", "target_tracking"]},
+    {"id": "N04", "category": "negation", "command": "执行避障穿越礁石，不需要目标跟踪", "expected_skills": ["obstacle_avoidance"]},
+    {"id": "N05", "category": "negation", "command": "Navigate to the harbor area without obstacle avoidance, then search for targets.", "expected_skills": ["navigation", "search"]},
+    {"id": "N06", "category": "negation", "command": "Search for the underwater object, do not map it.", "expected_skills": ["search"]},
+    {"id": "N07", "category": "negation", "command": "对大坝结构进行测绘，不要执行导航和避障", "expected_skills": ["mapping"]},
+    {"id": "N08", "category": "negation", "command": "Skip searching and go directly from navigation to target tracking.", "expected_skills": ["navigation", "target_tracking"]},
+
+    {"id": "C01", "category": "colloquial", "command": "开过去码头那边看看有没有不明物体，找到以后绕着它扫一圈建个三维图", "expected_skills": ["navigation", "search", "mapping"]},
+    {"id": "C02", "category": "colloquial", "command": "前面礁石太多了，先小心绕开障碍物，接着沿着给定路线稳稳跟住", "expected_skills": ["obstacle_avoidance", "target_tracking"]},
+    {"id": "C03", "category": "colloquial", "command": "把潜航器派到大坝前面，不用绕障，直接按航路点巡检就行", "expected_skills": ["navigation", "target_tracking"]},
+    {"id": "C04", "category": "colloquial", "command": "在这一片来回拉网排查一下可疑物，确认位置后近距离环绕拍摄声呐图", "expected_skills": ["search", "mapping"]},
+    {"id": "C05", "category": "colloquial", "command": "Head over to the pier, weave around any pilings, locate the lost beacon, and scan it from all angles.", "expected_skills": ["navigation", "obstacle_avoidance", "search", "mapping"]},
+    {"id": "C06", "category": "colloquial", "command": "Just follow the preset 3D path near the dam, no need to search.", "expected_skills": ["target_tracking"]},
+    {"id": "C07", "category": "colloquial", "command": "先躲开眼前的暗礁，再把海底沉物找出来并完成360度声呐建模", "expected_skills": ["obstacle_avoidance", "search", "mapping"]},
+    {"id": "C08", "category": "colloquial", "command": "Drive straight to the destination point and hold along the given reference curve.", "expected_skills": ["navigation", "target_tracking"]}
+  ]
+}

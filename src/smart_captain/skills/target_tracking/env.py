@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import gymnasium as gym
 import numpy as np
-from scipy.interpolate import PchipInterpolator, interp1d
+from scipy.interpolate import CubicSpline, PchipInterpolator, interp1d
 
 from smart_captain.simulation.compat import BASE_CONFIG, BaseEnvironment
 from smart_captain.skills.base import SkillAdapter
@@ -35,6 +35,7 @@ class TargetTrackingEnv(BaseEnvironment, SkillAdapter):
         self.dt = mpc_config["dot_t"]
         self.v_cruise = mpc_config["v_cruise"]
         self.control_substeps = max(1, int(mpc_config.get("control_substeps", 1)))
+        self.waypoint_interp_mode = str(mpc_config.get("waypoint_interp_mode", "pchip"))
 
         self._ref_arc = 0.0
         self._ref_step = 0
@@ -236,10 +237,15 @@ class TargetTrackingEnv(BaseEnvironment, SkillAdapter):
         total_len = float(cum_len[-1])
         s_param = cum_len / max(total_len, 1e-6)
 
-        # 采用保形单调三次 Hermite 插值 (PCHIP)，避免 CubicSpline 在折角与端点处产生 Runge 过冲
-        cs_x = PchipInterpolator(s_param, steps_clean[:, 0])
-        cs_y = PchipInterpolator(s_param, steps_clean[:, 1])
-        cs_z = PchipInterpolator(s_param, steps_clean[:, 2])
+        if getattr(self, "waypoint_interp_mode", "pchip") == "cubic":
+            cs_x = CubicSpline(s_param, steps_clean[:, 0], bc_type="clamped")
+            cs_y = CubicSpline(s_param, steps_clean[:, 1], bc_type="clamped")
+            cs_z = CubicSpline(s_param, steps_clean[:, 2], bc_type="clamped")
+        else:
+            # 采用保形单调三次 Hermite 插值 (PCHIP)，避免 CubicSpline 在折角与端点处产生 Runge 过冲
+            cs_x = PchipInterpolator(s_param, steps_clean[:, 0])
+            cs_y = PchipInterpolator(s_param, steps_clean[:, 1])
+            cs_z = PchipInterpolator(s_param, steps_clean[:, 2])
 
         def p(s):
             s_arr = np.atleast_1d(s)

@@ -311,10 +311,30 @@ def _feedback_record_interval(config: LegacyRuntimeConfig) -> int:
     return max(1, interval)
 
 
+def _controller_override(config: LegacyRuntimeConfig | None) -> str:
+    """解析控制器模式覆盖：'hybrid'（默认）| 'pure_rl' | 'pure_mpc'。"""
+    if config is None:
+        return "hybrid"
+    mission_state = config.world_state.get("mission", {})
+    if "controller_override" in mission_state:
+        return str(mission_state["controller_override"])
+    if config.mission_config is not None:
+        return str(config.mission_config.safety.controller_override)
+    return "hybrid"
+
+
 def _build_mixed_agents(config: LegacyRuntimeConfig, plan: LegacyExecutionPlan) -> MixedSkillAgents:
-    """按任务计划按需装配 RL 模型与共享 MPC 策略；纯 MPC 任务跳过 RL 模型加载。"""
-    needs_mpc = any(mode in MPC_MODE_INDICES for mode in plan.mode_sequence)
-    needs_rl = any(mode not in MPC_MODE_INDICES for mode in plan.mode_sequence)
+    """按任务计划按需装配 RL 模型与共享 MPC 策略；支持 pure_rl / pure_mpc 同构基线覆盖。"""
+    override = _controller_override(config)
+    if override == "pure_rl":
+        needs_mpc = False
+        needs_rl = True
+    elif override == "pure_mpc":
+        needs_mpc = True
+        needs_rl = False
+    else:
+        needs_mpc = any(mode in MPC_MODE_INDICES for mode in plan.mode_sequence)
+        needs_rl = any(mode not in MPC_MODE_INDICES for mode in plan.mode_sequence)
 
     extra_policies: dict[int, Any] = {}
     if needs_mpc:
@@ -329,7 +349,8 @@ def _build_mixed_agents(config: LegacyRuntimeConfig, plan: LegacyExecutionPlan) 
             mpc_cfg["d_ang"] = float(mpc_cfg["d_ang"]) * pert.mpc_damping_scale
         # target_tracking (2), search (3), mapping (4) 共享同一个已编译 CasADi MPC 求解器
         shared_mpc_policy = TargetTrackingPolicy(config=mpc_cfg)
-        for mpc_mode in MPC_MODE_INDICES:
+        target_modes = (0, 1, *MPC_MODE_INDICES) if override == "pure_mpc" else MPC_MODE_INDICES
+        for mpc_mode in target_modes:
             extra_policies[mpc_mode] = shared_mpc_policy
 
     def _load_rl_agents():
@@ -345,6 +366,20 @@ def _build_mixed_agents(config: LegacyRuntimeConfig, plan: LegacyExecutionPlan) 
         )
 
     rl_agents = _load_rl_agents() if needs_rl else None
+    if override == "pure_rl" and rl_agents is not None:
+        # Pure-RL 基线：所有 MPC 技能模式均代理至 RL 避障策略执行
+        class _RLModeProxy:
+            def __init__(self, wrapped):
+                self.wrapped = wrapped
+
+            def predict(self, observation, state=None, deterministic: bool = True):
+                self.wrapped.set_multi_mode_index(1)
+                return self.wrapped.predict(observation, state=state, deterministic=deterministic)
+
+        proxy = _RLModeProxy(rl_agents)
+        for mpc_mode in MPC_MODE_INDICES:
+            extra_policies[mpc_mode] = proxy
+
     return MixedSkillAgents(
         rl_agents=rl_agents,
         extra_policies=extra_policies,
@@ -439,8 +474,44 @@ def run_closed_loop_mission(
     graph_planner = TaskGraphPlanner()
     context = dispatcher.bootstrap_context(plan.graph, initial_world_state=config.world_state)
     feedback_record_interval = _feedback_record_interval(config)
+    controller_override = _controller_override(config)
     enable_replanning, max_replans, replan_backend = _replan_settings(config)
     active_replanner = replanner or ClosedLoopReplanner(backend=replan_backend)
+
+    def _effective_mode(mode_idx: int, skill_name: str) -> int:
+        if controller_override == "pure_mpc" and skill_name in {"navigation", "obstacle_avoidance"}:
+            return 2
+        return mode_idx
+
+    def _configure_override_env(env_obj: Any, skill_name: str, goal_override: Any) -> None:
+        if controller_override == "pure_rl" and hasattr(env_obj, "control_substeps"):
+            env_obj.control_substeps = 1
+        elif controller_override == "pure_mpc" and skill_name in {"navigation", "obstacle_avoidance"}:
+            if hasattr(env_obj, "clear_waypoints"):
+                env_obj.clear_waypoints()
+            if hasattr(env_obj, "set_trajectory_mode"):
+                env_obj.set_trajectory_mode("straight")
+            target_goal = (
+                goal_override
+                if goal_override is not None
+                else _fixed_goal_for_skill(skill_name, config=config)
+            )
+            if target_goal is not None and hasattr(env_obj, "set_goal"):
+                env_obj.set_goal(target_goal)
+
+    def _rl_obs_for_mpc_env(env_obj: Any) -> np.ndarray:
+        """在 pure_rl 基线下，将 MPC 环境的当前前瞻参考点转换为 37 维 RL 观测向量。"""
+        saved_goal = getattr(env_obj, "goal_location", None)
+        ref = getattr(env_obj, "ref", None)
+        if ref is not None and len(ref) > 0:
+            look_idx = min(5, len(ref) - 1)
+            env_obj.goal_location = np.asarray(ref[look_idx, 0:3], dtype=np.float32)
+        try:
+            return env_obj.observe()
+        finally:
+            if saved_goal is not None:
+                env_obj.goal_location = saved_goal
+                env_obj._update_navigation_state()
 
     mode_sequence = list(plan.mode_sequence)
     skill_sequence = list(plan.skill_sequence)
@@ -454,8 +525,8 @@ def run_closed_loop_mission(
     total_control_energy = 0.0
     trajectory_trace: list[dict[str, Any]] = []
 
-    first_mode = mode_sequence[0]
     first_subtask = plan.graph.subtasks[0]
+    first_mode = _effective_mode(mode_sequence[0], skill_sequence[0])
     auv.set_multi_mode_index(first_mode)
     agents.set_multi_mode_index(first_mode)
 
@@ -474,6 +545,7 @@ def run_closed_loop_mission(
         goal_override=first_goal_override,
         config=config,
     )
+    _configure_override_env(active_env, skill_sequence[0], first_goal_override)
 
     obs, info = auv.reset()
     final_info = info
@@ -519,7 +591,14 @@ def run_closed_loop_mission(
         subtask_finished = False
         subtask = plan.graph.subtasks[current_subtask_idx]
         while not subtask_finished:
-            action, _ = agents.predict(obs)
+            predict_obs = obs
+            if (
+                controller_override == "pure_rl"
+                and auv.mode in MPC_MODE_INDICES
+                and hasattr(auv, "task_env")
+            ):
+                predict_obs = _rl_obs_for_mpc_env(auv.task_env[auv.mode])
+            action, _ = agents.predict(predict_obs)
             obs, reward, terminated, truncated, info = auv.step(action)
             done = bool(terminated or truncated)
             final_info = info
@@ -741,8 +820,8 @@ def run_closed_loop_mission(
         current_subtask_idx += 1
         if current_subtask_idx < len(plan.graph.subtasks) and not max_steps_reached:
             next_subtask = plan.graph.subtasks[current_subtask_idx]
-            next_mode = mode_sequence[current_subtask_idx]
             next_skill = skill_sequence[current_subtask_idx]
+            next_mode = _effective_mode(mode_sequence[current_subtask_idx], next_skill)
             if auv.mode != next_mode:
                 switch_count += 1
             auv.set_multi_mode_index(next_mode)
@@ -751,14 +830,26 @@ def run_closed_loop_mission(
             active_env = auv.task_env[auv.mode]
             next_goal_override = next_subtask.params.get("goal_override")
             print(f"[handoff] from={subtask.skill} to={next_skill} mode=continuous")
-            obs, info = _prepare_active_env_after_switch(
-                active_env,
-                next_skill,
-                goal_override=next_goal_override,
-                config=config,
-                world_state=context.world_state,
-                subtask_params=next_subtask.params,
-            )
+            if controller_override == "pure_mpc" and next_skill in {"navigation", "obstacle_avoidance"}:
+                _configure_override_env(active_env, next_skill, next_goal_override)
+                obs, info = _prepare_active_env_after_switch(
+                    active_env,
+                    "target_tracking",
+                    goal_override=next_goal_override or _fixed_goal_for_skill(next_skill, config=config),
+                    config=config,
+                    world_state=context.world_state,
+                    subtask_params={},
+                )
+            else:
+                _configure_override_env(active_env, next_skill, next_goal_override)
+                obs, info = _prepare_active_env_after_switch(
+                    active_env,
+                    next_skill,
+                    goal_override=next_goal_override,
+                    config=config,
+                    world_state=context.world_state,
+                    subtask_params=next_subtask.params,
+                )
             final_info = {
                 **info,
                 "task_skill": next_skill,

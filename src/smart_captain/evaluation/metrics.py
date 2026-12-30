@@ -16,6 +16,8 @@ ABLATION_VARIANTS = (
     "no_reactive_switch",
     "no_hysteresis",
     "no_recovery",
+    "pure_rl",
+    "pure_mpc",
 )
 
 
@@ -38,17 +40,50 @@ def apply_ablation_variant(
             enable_reactive_obstacle_switch=True,
             enable_hysteresis_resume=True,
             enable_collision_recovery=True,
+            controller_override="hybrid",
         )
     elif variant == "no_replan":
-        new_safety = replace(safety, enable_replanning=False, max_replans=0)
+        new_safety = replace(safety, enable_replanning=False, max_replans=0, controller_override="hybrid")
     elif variant == "rule_replan":
-        new_safety = replace(safety, enable_replanning=True, replan_backend="heuristic")
+        new_safety = replace(
+            safety,
+            enable_replanning=True,
+            replan_backend="heuristic",
+            controller_override="hybrid",
+        )
     elif variant == "no_reactive_switch":
-        new_safety = replace(safety, enable_reactive_obstacle_switch=False)
+        new_safety = replace(
+            safety,
+            enable_reactive_obstacle_switch=False,
+            controller_override="hybrid",
+        )
     elif variant == "no_hysteresis":
-        new_safety = replace(safety, enable_hysteresis_resume=False)
+        new_safety = replace(
+            safety,
+            enable_hysteresis_resume=False,
+            controller_override="hybrid",
+        )
+    elif variant == "pure_rl":
+        new_safety = replace(
+            safety,
+            enable_replanning=True,
+            enable_reactive_obstacle_switch=True,
+            enable_hysteresis_resume=True,
+            enable_collision_recovery=True,
+            controller_override="pure_rl",
+        )
+    elif variant == "pure_mpc":
+        new_safety = replace(
+            safety,
+            enable_replanning=False,
+            max_replans=0,
+            enable_reactive_obstacle_switch=False,
+            enable_hysteresis_resume=False,
+            enable_collision_recovery=False,
+            controller_override="pure_mpc",
+        )
     else:  # no_recovery
-        new_safety = replace(safety, enable_collision_recovery=False)
+        new_safety = replace(safety, enable_collision_recovery=False, controller_override="hybrid")
 
     return replace(
         mission_cfg,

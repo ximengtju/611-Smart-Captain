@@ -59,6 +59,7 @@ class RuntimeSafetyConfig:
     obstacle_switch_distance: float = 8.0
     obstacle_resume_distance: float = 10.0
     blocked_distance: float = 0.0
+    controller_override: str = "hybrid"  # "hybrid" | "pure_rl" | "pure_mpc"
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> "RuntimeSafetyConfig":
@@ -76,6 +77,7 @@ class RuntimeSafetyConfig:
             obstacle_switch_distance=float(data.get("obstacle_switch_distance", 8.0)),
             obstacle_resume_distance=float(data.get("obstacle_resume_distance", 10.0)),
             blocked_distance=max(0.0, float(data.get("blocked_distance", 0.0))),
+            controller_override=str(data.get("controller_override", "hybrid")),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -163,6 +165,7 @@ class MissionScenarioConfig:
             "obstacle_switch_distance": self.safety.obstacle_switch_distance,
             "obstacle_resume_distance": self.safety.obstacle_resume_distance,
             "blocked_distance": self.safety.blocked_distance,
+            "controller_override": self.safety.controller_override,
             "perturbation": self.perturbation.to_dict(),
         }
         if self.waypoints is not None:
